@@ -3,7 +3,7 @@ Endterm group project: IS for a pharmacy
 
 ## 1. Project Overview
 
-The Pharmacy Information System (PIS) is a student project developed as part of the Business Fundamentals for Information Systems course.
+The Pharmacy Management Information System (PMIS) is a student project developed as part of the Business Fundamentals for Information Systems course.
 
 The project aims to improve pharmacy operations by providing a centralized system for managing medicine inventory, processing sales, monitoring expiration dates, and analyzing business performance.
 
@@ -113,8 +113,8 @@ streamlit run backend/app.py
 
 | Team Member | Responsibility |
 |---|---|
-| Member 1 | Business Analysis and Requirements |
-| Member 2 | System Design and Diagrams |
+| Kalygul Amir| Business Analysis and Requirements |
+| Gizatulina Ayaulym| System Design and Diagrams |
 | Member 3 | Application Development and Database |
 | Member 4 | BI Dashboard and AI Component |
 
