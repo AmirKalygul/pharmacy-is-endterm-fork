@@ -47,6 +47,7 @@ const SCHEMA = `
     sale_no INTEGER NOT NULL REFERENCES sales(no) ON DELETE CASCADE,
     med_id INTEGER, name TEXT NOT NULL, price REAL NOT NULL, qty INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date);
+  CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 `;
 const q = {
   medCols: 'id, name, cat, price, qty, min_qty AS "min", exp, rx',
@@ -78,6 +79,132 @@ async function init() {
     if (await store.copyLocal()) console.log('Copied the data from data/medlife.db to the online database.');
     else { await seed(); console.log('Created a new database: ' + store.where); }
   }
+}
+
+/* ---------- sales history for the dashboard and the AI forecast ----------
+   On the first start the file medlife_pharmacy_powerbi.csv (240 sales, 429 items) is loaded into the
+   tables sales and sale_lines. Dates are shifted so that the history ends yesterday, which keeps
+   "last 30 days" and the forecast meaningful on any day. It runs once (flag in table meta).
+   The old random daily totals (by_user = 'history') are removed: they have no items. */
+const HISTORY_CSV = path.join(__dirname, 'medlife_pharmacy_powerbi.csv');
+const STAFF_BY_NAME = { Aigerim: 'staff1@kbtu.kz', Daniyar: 'staff2@kbtu.kz', Madina: 'staff3@kbtu.kz', Timur: 'staff4@kbtu.kz' };
+const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 864e5);
+const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return ymd(d); };
+function parseCsv(text) {
+  const rows = []; let row = [], cell = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; } else cell += c; }
+    else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); cell = ''; if (row.length > 1) rows.push(row); row = []; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); if (row.length > 1) rows.push(row); }
+  const head = rows.shift().map(h => h.replace(/^﻿/, ''));
+  return rows.map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+}
+async function insertMany(table, cols, rows) { // few big requests instead of hundreds of small ones (matters for the online database)
+  for (let i = 0; i < rows.length; i += 100) {
+    const part = rows.slice(i, i + 100);
+    await run(`INSERT INTO ${table} (${cols.join(',')}) VALUES ${part.map(() => '(' + cols.map(() => '?').join(',') + ')').join(',')}`, ...part.flat());
+  }
+}
+async function importHistory() {
+  if (await get("SELECT 1 AS x FROM meta WHERE k = 'history_v1'") || !fs.existsSync(HISTORY_CSV)) return;
+  const rows = parseCsv(fs.readFileSync(HISTORY_CSV, 'utf8'));
+  if (!rows.length) return;
+  const shift = dayDiff(rows.reduce((m, r) => r.order_date > m ? r.order_date : m, ''), dayOff(-1));
+  const medId = Object.fromEntries((await all('SELECT id, name FROM meds')).map(m => [m.name, m.id]));
+  const bySale = new Map();
+  for (const r of rows) { if (!bySale.has(r.sale_id)) bySale.set(r.sale_id, []); bySale.get(r.sale_id).push(r); }
+  await tx(async () => {
+    await run("DELETE FROM sales WHERE by_user = 'history'");
+    const base = (await get('SELECT MAX(COALESCE(MAX(no), 0), 1040) AS n FROM sales')).n;
+    const sales = [], lines = [];
+    for (const [saleId, items] of [...bySale].sort((a, b) => a[0] - b[0])) {
+      const f = items[0], ok = items.filter(l => medId[l.medicine_name]);
+      if (!ok.length) continue;
+      const no = base + Number(saleId);
+      sales.push([no, addDays(f.order_date, shift), ok.reduce((t, l) => t + Number(l.line_revenue), 0), STAFF_BY_NAME[f.employee_name] || 'staff1@kbtu.kz']);
+      ok.forEach(l => lines.push([no, medId[l.medicine_name], l.medicine_name, Number(l.unit_price), Number(l.quantity)]));
+    }
+    await insertMany('sales', ['no', 'date', 'total', 'by_user'], sales);
+    await insertMany('sale_lines', ['sale_no', 'med_id', 'name', 'price', 'qty'], lines);
+    await run("INSERT INTO meta (k, v) VALUES ('history_v1', ?)", new Date().toISOString());
+    console.log(`Loaded sales history: ${sales.length} sales, ${lines.length} items (dates shifted by ${shift} days).`);
+  });
+}
+
+/* ---------- AI: demand forecast ----------
+   Method: simple exponential smoothing of weekly units sold per medicine (last 26 weeks, alpha 0.1).
+   From the forecast we get days of stock left and a reorder suggestion. The model is checked against
+   the data it has not seen (rolling backtest) and compared with a naive "same as the last 2 weeks" guess. */
+const FC = { WEEKS: 26, ALPHA: 0.1, LEAD_DAYS: 7, HORIZON_DAYS: 14 };
+const sum = a => a.reduce((x, y) => x + y, 0);
+async function weeklyUnits() {
+  const start = dayOff(-(FC.WEEKS * 7 - 1)), out = {};
+  for (const r of await all(`SELECT sl.med_id AS id, s.date AS date, SUM(sl.qty) AS n FROM sale_lines sl JOIN sales s ON s.no = sl.sale_no
+                             WHERE sl.med_id IS NOT NULL AND s.date >= ? GROUP BY sl.med_id, s.date`, start)) {
+    const w = Math.floor(dayDiff(start, r.date) / 7);
+    if (w >= 0 && w < FC.WEEKS) (out[r.id] = out[r.id] || Array(FC.WEEKS).fill(0))[w] += r.n;
+  }
+  return out;
+}
+function smooth(series) { // expected units per week
+  let level = sum(series.slice(0, 3)) / 3;
+  for (const x of series) level = FC.ALPHA * x + (1 - FC.ALPHA) * level;
+  return level;
+}
+function backtest(history) { // train on the first k weeks, predict the next 2 weeks, compare with what happened
+  let err = 0, errNaive = 0, actual = 0, errTotal = 0, cases = 0;
+  for (const k of [14, 18, 22]) {
+    let predAll = 0, realAll = 0;
+    for (const s of Object.values(history)) {
+      const real = sum(s.slice(k, k + 2)), pred = smooth(s.slice(0, k)) * 2;
+      err += Math.abs(pred - real); errNaive += Math.abs(sum(s.slice(k - 2, k)) - real);
+      actual += real; predAll += pred; realAll += real; cases++;
+    }
+    errTotal += Math.abs(predAll - realAll);
+  }
+  const r = x => actual ? Math.round(x / actual * 100) : null;
+  return { itemError: r(err), naiveItemError: r(errNaive), totalError: r(errTotal), cases, weeks: 2 }; // errors in % (WAPE)
+}
+async function forecast() {
+  const hist = await weeklyUnits(), items = [];
+  for (const m of (await all(`SELECT ${q.medCols} FROM meds ORDER BY id`)).map(toMed)) {
+    const h = hist[m.id] || Array(FC.WEEKS).fill(0), perWeek = smooth(h), perDay = perWeek / 7;
+    const cover = perDay > 0 ? m.qty / perDay : null;
+    const action = m.qty <= m.min || (cover !== null && cover <= FC.LEAD_DAYS) ? 'Reorder now' : cover !== null && cover <= 14 ? 'Reorder soon' : 'OK';
+    const order = Math.max(0, Math.ceil(perDay * (FC.LEAD_DAYS + FC.HORIZON_DAYS) + m.min - m.qty));
+    items.push({ id: m.id, name: m.name, cat: m.cat, qty: m.qty, min: m.min, history: h, perWeek: +perWeek.toFixed(2),
+      perDay: +perDay.toFixed(2), next14: +(perDay * FC.HORIZON_DAYS).toFixed(1), coverDays: cover === null ? null : Math.round(cover),
+      action, order: action === 'OK' ? 0 : order });
+  }
+  const rank = { 'Reorder now': 0, 'Reorder soon': 1, OK: 2 };
+  items.sort((a, b) => rank[a.action] - rank[b.action] || (a.coverDays ?? 1e9) - (b.coverDays ?? 1e9));
+  return { items, accuracy: backtest(hist), model: { method: 'Exponential smoothing of weekly sales', alpha: FC.ALPHA, weeks: FC.WEEKS, leadDays: FC.LEAD_DAYS, horizonDays: FC.HORIZON_DAYS } };
+}
+
+/* ---------- BI: manager dashboard (all numbers come from the live database) ---------- */
+async function dashboard() {
+  const revenue = async (a, b) => (await get('SELECT COALESCE(SUM(total), 0) AS v FROM sales WHERE date BETWEEN ? AND ?', a, b)).v;
+  const rev30 = await revenue(dayOff(-29), dayOff(0)), revPrev = await revenue(dayOff(-59), dayOff(-30));
+  const fc = await forecast(), now = fc.items.filter(i => i.action === 'Reorder now').length, soon = fc.items.filter(i => i.action === 'Reorder soon').length;
+  const risky = (await all(`SELECT ${q.medCols} FROM meds WHERE exp <= ? ORDER BY exp`, dayOff(90))).map(toMed);
+  const today = await get('SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS v FROM sales WHERE date = ?', dayOff(0));
+  const before = await get('SELECT COUNT(*) AS n FROM sales WHERE date BETWEEN ? AND ?', dayOff(-29), dayOff(-1));
+  const byDay = Object.fromEntries((await all('SELECT date, SUM(total) AS total FROM sales WHERE date >= ? GROUP BY date', dayOff(-29))).map(r => [r.date, r.total]));
+  return {
+    revenue: { last30: rev30, prev30: revPrev, changePct: revPrev ? Math.round((rev30 - revPrev) / revPrev * 100) : null },
+    reorder: { now, soon, names: fc.items.filter(i => i.action === 'Reorder now').slice(0, 4).map(i => i.name) },
+    expiring: { count: risky.length, value: Math.round(sum(risky.map(m => m.price * m.qty))), expired: risky.filter(m => m.exp <= dayOff(0)).length, names: risky.slice(0, 3).map(m => m.name) },
+    today: { sales: today.n, revenue: today.v, typicalSales: +(before.n / 29).toFixed(1) },
+    daily: Array.from({ length: 30 }, (_, i) => { const d = dayOff(i - 29); return { date: d, total: byDay[d] || 0 }; }),
+    top: await all(`SELECT sl.name, SUM(sl.qty) AS units, SUM(sl.qty * sl.price) AS revenue FROM sale_lines sl JOIN sales s ON s.no = sl.sale_no
+                    WHERE s.date >= ? GROUP BY sl.name ORDER BY revenue DESC LIMIT 5`, dayOff(-29)),
+    asOf: new Date().toISOString()
+  };
 }
 
 /* ---------- command line: node server.js setpw <email> <new password> ---------- */
@@ -134,6 +261,9 @@ async function api(req, parts, b) {
   }
   if (r === 'logout' && m === 'POST') { sessions.delete((req.headers.authorization || '').replace(/^Bearer /, '')); return { ok: true }; }
   if (r === 'me' && m === 'GET') return { user: pub(await auth(req)) };
+
+  if (r === 'dashboard' && m === 'GET') { await auth(req, 'Manager'); return dashboard(); }
+  if (r === 'forecast' && m === 'GET') { await auth(req, 'staff'); return forecast(); }
 
   if (r === 'meds') {
     if (m === 'GET' && parts.length === 1) return (await all(`SELECT ${q.medCols} FROM meds ORDER BY id`)).map(toMed);
@@ -243,6 +373,7 @@ const listen = () => server.listen(PORT, HOST, () => {
 
 (async () => {
   await init();
+  await importHistory();
   if (process.argv[2] === 'setpw') return setpw(process.argv[3], process.argv[4]);
   listen();
 })().catch(e => { console.error('Could not open the database: ' + e.message); process.exit(1); });
