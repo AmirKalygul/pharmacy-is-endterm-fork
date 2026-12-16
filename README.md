@@ -17,7 +17,10 @@ A pharmacy website prototype with an online SQLite database (Turso) or a local f
 - **Sales:** register purchases; stock is reduced automatically in one all-or-nothing transaction.
 - **Inventory alerts:** low stock and approaching expiry dates.
 - **Reports:** daily sales (managers see all days, pharmacists see today).
-- **Planned:** BI dashboard and AI demand forecasting.
+- **BI dashboard (manager):** tab **Dashboard** shows 4 numbers from the live database, each with the decision it supports: revenue for 30 days (promo and purchasing), medicines to reorder (supplier orders), value of expiring stock (discount or return), sales today against a usual day (cashiers at the counter). Also a revenue chart and the top 5 products. It refreshes by itself after every sale or delivery.
+- **AI demand forecast (staff and manager):** tab **AI Forecast**. For each medicine the server forecasts demand for the next 14 days (exponential smoothing of weekly sales over 26 weeks), compares it with the stock, and gives advice (Reorder now, Reorder soon, OK) and a suggested order size. Accuracy is tested on weeks the model has not seen: about 6% error for the whole pharmacy, about 84% per medicine against 111% for a naive guess (one medicine sells only 0 to 3 units a week). A supplier lead time of 7 days is assumed. The **Receive** button records a delivery and the advice updates.
+
+Demo story: the pharmacist registers a sale on **New sale** (for example 10 Probiotic Linex) -> stock goes down -> the manager's **Dashboard** changes (sales today, revenue, medicines to reorder) -> **AI Forecast** shows the medicine as "Reorder now" -> **Receive** brings it back to OK.
 
 ## 3. How to Run
 
@@ -70,7 +73,10 @@ Managers also see Reports and can delete medicines. Pharmacists can sell, edit s
 - `accounts`: email, role, salted password hash
 - `meds`: medicines and current stock
 - `carts`: each user's pickup list
-- `sales` and `sale_lines`: completed sales, used for reports
+- `sales` and `sale_lines`: completed sales, used for reports, the dashboard and the forecast
+- `meta`: flag that the sales history was already loaded
+
+**Sales history.** On the first start the server loads `medlife_pharmacy_powerbi.csv` (240 sales, 429 items) into `sales` and `sale_lines`. Dates are shifted so that the history ends yesterday, so the dashboard and the forecast work on any day. The old random daily totals are removed. With the online database the import runs once for everybody.
 
 To reset to the starting data, stop the server and delete `data/medlife.db`; a fresh one is created on the next start.
 
