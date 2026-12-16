@@ -51,6 +51,32 @@ db.exec(`
     sale_no INTEGER NOT NULL REFERENCES sales(no) ON DELETE CASCADE,
     med_id INTEGER, name TEXT NOT NULL, price REAL NOT NULL, qty INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date);
+  CREATE TABLE IF NOT EXISTS customer_profiles (
+    email TEXT PRIMARY KEY REFERENCES accounts(email),
+    group_name TEXT NOT NULL DEFAULT 'New',
+    discount_percent INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_email TEXT NOT NULL REFERENCES accounts(email),
+    sale_no INTEGER UNIQUE REFERENCES sales(no),
+    status TEXT NOT NULL DEFAULT 'Paid',
+    payment_status TEXT NOT NULL DEFAULT 'Test payment completed',
+    group_name TEXT NOT NULL DEFAULT 'New',
+    discount_percent INTEGER NOT NULL DEFAULT 0,
+    subtotal REAL NOT NULL,
+    total REAL NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_orders_customer
+  ON orders(customer_email);
+
+  CREATE INDEX IF NOT EXISTS idx_orders_created
+  ON orders(created_at);
 `);
 const q = {
   medCols: 'id, name, cat, price, qty, min_qty AS "min", exp, rx',
@@ -123,6 +149,53 @@ function cleanMed(o) {
 /* ---------- API ---------- */
 async function api(req, parts, b) {
   const m = req.method, r = parts[0];
+    // CUSTOMER REGISTRATION
+    if (r === 'register' && m === 'POST') {
+      const email = norm(b.email);
+      const name = String(b.name || '').trim();
+      const password = String(b.password || '');
+
+      if (!name || name.length > 80) {
+        fail(400, 'Enter your name (maximum 80 characters).');
+      }
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        fail(400, 'Enter a valid email address.');
+      }
+
+      if (password.length < 8 || password.length > 100) {
+        fail(400, 'Password must contain at least 8 characters.');
+      }
+
+      if (get('SELECT 1 FROM accounts WHERE email = ?', email)) {
+        fail(409, 'An account with this email already exists.');
+      }
+
+      const account = newAccount(email, name, 'Customer', password);
+
+      tx(() => {
+        insAccount(account);
+
+        run(
+          `INSERT INTO customer_profiles
+           (email, group_name, discount_percent)
+           VALUES (?, 'New', 0)`,
+          email
+        );
+      });
+
+      const token = crypto.randomBytes(24).toString('hex');
+
+      sessions.set(token, {
+        email,
+        exp: Date.now() + SESSION_MS
+      });
+
+      return {
+        token,
+        user: pub(account)
+      };
+    }
   if (r === 'login' && m === 'POST') {
     const email = norm(b.email), t = tries.get(email) || { n: 0, until: 0 };
     if (t.until > Date.now()) fail(429, 'Too many attempts. Wait a minute and try again.');
@@ -208,6 +281,303 @@ async function api(req, parts, b) {
       return { items: read() };
     }
   }
+    // CUSTOMER PROFILE AND AUTOMATIC CRM GROUPS
+    if (r === 'customer' && m === 'GET') {
+      const u = auth(req);
+
+      if (u.role !== 'Customer') {
+        fail(403, 'Customer access only.');
+      }
+
+      const completed = get(
+        `SELECT COUNT(*) AS n
+         FROM orders
+         WHERE customer_email = ?
+         AND status = 'Completed'`,
+        u.email
+      ).n;
+
+      let groupName = 'New';
+      let discount = 0;
+
+      if (completed >= 5) {
+        groupName = 'VIP';
+        discount = 10;
+      } else if (completed >= 2) {
+        groupName = 'Regular';
+        discount = 5;
+      }
+
+      run(
+        `UPDATE customer_profiles
+         SET group_name = ?, discount_percent = ?
+         WHERE email = ?`,
+        groupName, discount, u.email
+      );
+
+      return {
+        email: u.email,
+        name: u.name,
+        group: groupName,
+        discount,
+        completedOrders: completed
+      };
+    }
+
+    // CUSTOMER ORDER HISTORY
+    if (r === 'orders' && parts[1] === 'my' && m === 'GET') {
+      const u = auth(req);
+
+      if (u.role !== 'Customer') {
+        fail(403, 'Customer access only.');
+      }
+
+      const orders = all(
+        `SELECT id, sale_no, status, payment_status,
+                group_name, discount_percent,
+                subtotal, total, created_at
+         FROM orders
+         WHERE customer_email = ?
+         ORDER BY id DESC`,
+        u.email
+      );
+
+      return orders.map(order => ({
+        ...order,
+        lines: all(
+          `SELECT name, price, qty
+           FROM sale_lines
+           WHERE sale_no = ?`,
+          order.sale_no
+        )
+      }));
+    }
+
+    // ONLINE CHECKOUT — TEST PAYMENT
+    if (r === 'orders' && parts.length === 1 && m === 'POST') {
+      const u = auth(req);
+
+      if (u.role !== 'Customer') {
+        fail(403, 'Only customers can place online orders.');
+      }
+
+      const cartItems = all(
+        `SELECT c.med_id, c.qty
+         FROM carts c
+         WHERE c.email = ?`,
+        u.email
+      );
+
+      if (!cartItems.length) {
+        fail(400, 'Your shopping cart is empty.');
+      }
+
+      return tx(() => {
+        const profile = get(
+          `SELECT group_name, discount_percent
+           FROM customer_profiles
+           WHERE email = ?`,
+          u.email
+        );
+
+        let groupName = profile?.group_name || 'New';
+        let discount = profile?.discount_percent || 0;
+
+        let subtotal = 0;
+        const lines = [];
+
+        for (const item of cartItems) {
+          const med = getMed(item.med_id);
+
+          if (!med) {
+            fail(404, 'A product in your cart no longer exists.');
+          }
+
+          if (med.rx) {
+            fail(400, med.name + ' requires a prescription and cannot be ordered online.');
+          }
+
+          if (med.exp <= dayOff(0)) {
+            fail(409, med.name + ' is expired and cannot be sold.');
+          }
+
+          if (item.qty < 1 || item.qty > 99) {
+            fail(400, 'Invalid product quantity.');
+          }
+
+          if (med.qty < item.qty) {
+            fail(409, 'Only ' + med.qty + ' units of ' + med.name + ' are available.');
+          }
+
+          subtotal += med.price * item.qty;
+
+          lines.push({
+            id: med.id,
+            name: med.name,
+            price: med.price,
+            qty: item.qty
+          });
+        }
+
+        const total = Math.round(
+          subtotal * (100 - discount)
+        ) / 100;
+
+        // Reduce stock inside the same transaction.
+        for (const line of lines) {
+          const result = run(
+            `UPDATE meds
+             SET qty = qty - ?
+             WHERE id = ? AND qty >= ?`,
+            line.qty, line.id, line.qty
+          );
+
+          if (result.changes !== 1) {
+            fail(409, 'Stock changed. Please check your cart again.');
+          }
+        }
+
+        const no = get(
+          'SELECT MAX(COALESCE(MAX(no), 0), 1040) + 1 AS n FROM sales'
+        ).n;
+
+        const date = dayOff(0);
+
+        // Save the online order as a sale too.
+        // This keeps the existing Dashboard and sales reports connected.
+        run(
+          `INSERT INTO sales (no, date, total, by_user)
+           VALUES (?, ?, ?, ?)`,
+          no, date, total, u.email
+        );
+
+        for (const line of lines) {
+          run(
+            `INSERT INTO sale_lines
+             (sale_no, med_id, name, price, qty)
+             VALUES (?, ?, ?, ?, ?)`,
+            no, line.id, line.name, line.price, line.qty
+          );
+        }
+
+        const orderResult = run(
+          `INSERT INTO orders
+           (customer_email, sale_no, status, payment_status,
+            group_name, discount_percent, subtotal, total)
+           VALUES (?, ?, 'Order placed', 'Test payment completed',
+                   ?, ?, ?, ?)`,
+          u.email, no, groupName, discount, subtotal, total
+        );
+
+        const orderId = Number(orderResult.lastInsertRowid);
+
+        // Empty the customer's cart after successful checkout.
+        run('DELETE FROM carts WHERE email = ?', u.email);
+
+        return {
+          success: true,
+          orderId,
+          saleNo: no,
+          status: 'Order placed',
+          paymentStatus: 'Test payment completed',
+          group: groupName,
+          discount,
+          subtotal,
+          total,
+          lines
+        };
+      });
+    }
+
+    // MANAGER: VIEW ALL CUSTOMERS
+    if (r === 'crm' && parts[1] === 'customers' && m === 'GET') {
+      auth(req, 'Manager');
+
+      return all(
+        `SELECT
+           a.email,
+           a.name,
+           cp.group_name,
+           cp.discount_percent,
+           COUNT(o.id) AS total_orders,
+           COALESCE(SUM(o.total), 0) AS total_spent
+         FROM accounts a
+         LEFT JOIN customer_profiles cp ON cp.email = a.email
+         LEFT JOIN orders o ON o.customer_email = a.email
+         WHERE a.role = 'Customer'
+         GROUP BY a.email, a.name,
+                  cp.group_name, cp.discount_percent
+         ORDER BY total_spent DESC`
+      );
+    }
+
+    // MANAGER: VIEW ALL ONLINE ORDERS
+    if (r === 'crm' && parts[1] === 'orders' && m === 'GET') {
+      auth(req, 'Manager');
+
+      return all(
+        `SELECT
+           o.id,
+           o.sale_no,
+           o.customer_email,
+           a.name AS customer_name,
+           o.status,
+           o.payment_status,
+           o.group_name,
+           o.discount_percent,
+           o.subtotal,
+           o.total,
+           o.created_at
+         FROM orders o
+         JOIN accounts a ON a.email = o.customer_email
+         ORDER BY o.id DESC`
+      );
+    }
+
+    // MANAGER: UPDATE ORDER STATUS
+    if (r === 'orders' && parts.length === 2 && m === 'PATCH') {
+      auth(req, 'Manager');
+
+      const id = Number(parts[1]);
+      const status = String(b.status || '');
+
+      const allowed = [
+        'Order placed',
+        'Packing',
+        'Ready for pickup',
+        'Completed'
+      ];
+
+      if (!Number.isInteger(id)) {
+        fail(400, 'Invalid order number.');
+      }
+
+      if (!allowed.includes(status)) {
+        fail(400, 'Invalid order status.');
+      }
+
+      const order = get(
+        'SELECT * FROM orders WHERE id = ?',
+        id
+      );
+
+      if (!order) {
+        fail(404, 'Order not found.');
+      }
+
+      run(
+        `UPDATE orders
+         SET status = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+        status, id
+      );
+
+      return {
+        success: true,
+        orderId: id,
+        status
+      };
+    }
   fail(404, 'Not found.');
 }
 

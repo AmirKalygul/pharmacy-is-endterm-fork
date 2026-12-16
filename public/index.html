@@ -81,6 +81,15 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--navy);color:#fff;padding:12px 20px;border-radius:12px;z-index:20;opacity:0;pointer-events:none;transition:opacity .2s}
 .toast.on{opacity:1}
 .hide{display:none!important}
+#customer-area{margin-bottom:28px}
+.customer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+.customer-box{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:16px}
+.customer-box label{display:block;font-weight:700;font-size:.85rem;margin:10px 0 4px}
+.customer-box button{margin-top:10px}
+.order-card{border:1px solid var(--line);border-radius:12px;padding:14px;margin:10px 0}
+.order-card h4{margin:0 0 6px}
+.crm-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.crm-actions select{max-width:190px}
 @media(max-width:800px){.hero>div,.shop,.two,.how{grid-template-columns:1fr}.cart{position:static}nav{margin-left:0;width:100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -122,16 +131,28 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
 </section>
 
 <section id="v-staff" class="hide">
-  <div id="login" class="login">
-    <h2 style="margin-top:0">Log in to MedLife</h2>
-    <p class="muted">Use your MedLife account email and password.</p>
+
+  <div id="auth-choice" class="login">
+    <h2 style="margin-top:0">Welcome to MedLife</h2>
+    <p class="muted">Choose how you want to continue.</p>
+    <button class="btn" style="width:100%;margin:8px 0" onclick="chooseCustomerAuth('login')">Customer Log in</button>
+    <button class="btn ghost" style="width:100%;margin:8px 0" onclick="chooseCustomerAuth('register')">Create Customer Account</button>
+    <button class="btn ghost" style="width:100%;margin:8px 0" onclick="showStaffLogin()">Staff / Manager Log in</button>
+  </div>
+
+  <div id="customer-content" class="login hide"></div>
+
+  <div id="login" class="login hide">
+    <h2 style="margin-top:0">Staff / Manager Log in</h2>
+    <p class="muted">Use your MedLife employee account.</p>
     <form onsubmit="signIn(event)" novalidate>
       <label for="em">Email</label><input id="em" type="email" autocomplete="username" placeholder="name@kbtu.kz">
       <label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password">
       <p id="err" class="hide" role="alert" style="color:var(--bad);font-size:.9rem;margin:10px 0 0"></p>
       <p><button class="btn" style="width:100%" type="submit">Log in</button></p>
     </form>
-    <p class="muted" style="margin-bottom:0">Prototype accounts: manager@kbtu.kz and staff1@kbtu.kz to staff4@kbtu.kz.</p>
+    <p class="muted">Prototype accounts: manager@kbtu.kz and staff1@kbtu.kz to staff4@kbtu.kz.</p>
+    <button class="btn ghost sm" onclick="showAuthChoice()">Back</button>
   </div>
 
   <div id="portal" class="hide">
@@ -168,6 +189,9 @@ const today=new Date();today.setHours(0,0,0,0);
 const iso=d=>{const x=new Date(today);x.setDate(x.getDate()+d);return x.toLocaleDateString('sv-SE')};
 const days=e=>Math.round((new Date(e+'T00:00:00')-today)/864e5);
 let meds=[],daily=[],cart={},cat='All',user=null,token=null,tab='Dashboard',line=[],receipt=null,period='Daily',editId=null,shopQ='',invQ='';
+let customerUser=null,customerProfile=null,customerOrders=[];
+let customerAuthMode='login';
+let crmCustomers=[],crmOrders=[];
 try{token=sessionStorage.getItem('ml_token')}catch(e){}
 const dlg=$('#dlg');$('#f-cat').innerHTML=CATS.map(c=>`<option>${c}</option>`).join('');
 const status=m=>m.qty===0?['Out of stock','t-bad']:m.qty<=m.min?['Low stock','t-warn']:['In stock','t-ok'];
@@ -187,10 +211,284 @@ async function loadMeds(){
   catch(e){setStatus('Cannot reach the local server. Start it again with start.bat or start.sh.')}}
 async function loadDaily(){try{daily=await api('sales/daily')}catch(e){daily=[]}}
 
+
+/* CUSTOMER ACCOUNT, E-COMMERCE AND CRM */
+function customerArea(){
+  const root=$('#customer-content');
+  if(!root)return;
+
+  if(!customerUser){
+    if(customerAuthMode==='register'){
+      root.innerHTML=`
+        <h2 style="margin-top:0">Create Customer Account</h2>
+        <form onsubmit="customerRegister();return false">
+          <label for="reg-name">Full name</label>
+          <input id="reg-name" autocomplete="name" placeholder="Your name" required>
+          <label for="reg-email">Email</label>
+          <input id="reg-email" type="email" autocomplete="email" placeholder="name@example.com" required>
+          <label for="reg-password">Password</label>
+          <input id="reg-password" type="password" minlength="8" autocomplete="new-password" placeholder="At least 8 characters" required>
+          <p id="customer-error" class="muted" role="status"></p>
+          <button class="btn" type="submit" style="width:100%">Register</button>
+        </form>
+        <p class="muted">Already have an account? <a href="#" onclick="chooseCustomerAuth('login');return false">Log in</a></p>
+        <button class="btn ghost sm" onclick="showAuthChoice()">Back</button>`;
+    }else{
+      root.innerHTML=`
+        <h2 style="margin-top:0">Customer Log in</h2>
+        <form onsubmit="customerLogin();return false">
+          <label for="customer-email">Email</label>
+          <input id="customer-email" type="email" autocomplete="username" placeholder="name@example.com" required>
+          <label for="customer-password">Password</label>
+          <input id="customer-password" type="password" autocomplete="current-password" required>
+          <p id="customer-error" class="muted" role="status"></p>
+          <button class="btn" type="submit" style="width:100%">Log in</button>
+        </form>
+        <p class="muted">Don't have an account? <a href="#" onclick="chooseCustomerAuth('register');return false">Register</a></p>
+        <button class="btn ghost sm" onclick="showAuthChoice()">Back</button>`;
+    }
+    return;
+  }
+
+  const group=customerProfile?.group_name || customerProfile?.group || 'New';
+  const discount=Number(customerProfile?.discount_percent ?? customerProfile?.discount ?? 0);
+  const orders=Array.isArray(customerOrders)?customerOrders:(customerOrders?.orders||[]);
+
+  root.innerHTML=`
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div>
+        <h2 style="margin:0">Welcome, ${esc(customerUser.name||customerUser.email)}</h2>
+        <p class="muted">${esc(customerUser.email)}</p>
+      </div>
+      <button class="btn ghost sm" onclick="customerLogout()">Log out</button>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>${esc(group)}</b>Customer group</div>
+      <div class="stat"><b>${discount}%</b>Your discount</div>
+      <div class="stat"><b>${orders.length}</b>Your orders</div>
+    </div>
+    <h3>My order history</h3>
+    <div id="customer-orders">
+      ${orders.length ? orders.map(o=>`
+        <div class="order-card">
+          <h4>Order #${esc(o.id)}</h4>
+          <p class="muted">Date: ${esc(o.created_at||'')}</p>
+          <p>Status: <b>${esc(o.status||'Order placed')}</b></p>
+          <p>Payment: ${esc(o.payment_status||'Test payment')}</p>
+          <p>Total: <b>${fmt(o.total||0)}</b></p>
+        </div>`).join('') : '<p class="muted">You have not placed any orders yet.</p>'}
+    </div>`;
+}
+
+function showAuthChoice(){
+  $('#auth-choice')?.classList.remove('hide');
+  $('#customer-content')?.classList.add('hide');
+  $('#login')?.classList.add('hide');
+  $('#portal')?.classList.add('hide');
+}
+
+function chooseCustomerAuth(mode){
+  customerAuthMode=mode;
+  $('#auth-choice')?.classList.add('hide');
+  $('#login')?.classList.add('hide');
+  $('#customer-content')?.classList.remove('hide');
+  customerArea();
+}
+
+function showStaffLogin(){
+  $('#auth-choice')?.classList.add('hide');
+  $('#customer-content')?.classList.add('hide');
+  $('#login')?.classList.remove('hide');
+}
+
+function customerMessage(message){
+  const e=$('#customer-error');
+  if(e)e.textContent=message;
+  else toast(message);
+}
+
+async function customerRegister(){
+  const name=$('#reg-name')?.value.trim();
+  const email=$('#reg-email')?.value.trim();
+  const password=$('#reg-password')?.value;
+  if(!name||!email||!password)return customerMessage('Please fill in all registration fields.');
+  try{
+    const r=await api('register',{method:'POST',body:{name,email,password}});
+    token=r.token;
+    customerUser=r.user;
+    user=null;
+    $('#auth-choice')?.classList.add('hide');
+    $('#customer-content')?.classList.remove('hide');
+    try{sessionStorage.setItem('ml_token',token)}catch(e){}
+    await customerLoad();
+    toast('Customer account created.');
+  }catch(e){customerMessage(e.message)}
+}
+
+async function customerLogin(){
+  const email=$('#customer-email')?.value.trim();
+  const password=$('#customer-password')?.value;
+  if(!email||!password)return customerMessage('Enter your email and password.');
+  try{
+    const r=await api('login',{method:'POST',body:{email,password}});
+    if(r.user?.role!=='Customer')throw new Error('This login is for customer accounts. Use the staff login for employees.');
+    token=r.token;
+    customerUser=r.user;
+    user=null;
+    $('#auth-choice')?.classList.add('hide');
+    $('#customer-content')?.classList.remove('hide');
+    try{sessionStorage.setItem('ml_token',token)}catch(e){}
+    await customerLoad();
+    toast('Welcome back.');
+  }catch(e){customerMessage(e.message)}
+}
+
+async function customerLoad(){
+  try{
+    const [c,o,cartData]=await Promise.all([
+      api('customer'),
+      api('orders/my'),
+      api('cart')
+    ]);
+    customerProfile=c;
+    customerOrders=Array.isArray(o)?o:(o.orders||[]);
+    $('#auth-choice')?.classList.add('hide');
+    $('#customer-content')?.classList.remove('hide');
+    const savedCart=cartData.items||{};
+    const guestCart={...cart};
+    cart={...savedCart};
+    Object.keys(guestCart).forEach(k=>{
+      cart[k]=Math.max(Number(cart[k]||0),Number(guestCart[k]||0));
+    });
+    saveCart();
+    customerArea();
+    renderShop();
+  }catch(e){
+    customerMessage(e.message);
+  }
+}
+
+function customerLogout(){
+  api('logout',{method:'POST'}).catch(()=>{});
+  token=null;
+  customerUser=null;
+  customerProfile=null;
+  customerOrders=[];
+  cart={};
+  try{sessionStorage.removeItem('ml_token')}catch(e){}
+  showAuthChoice();
+  renderShop();
+  toast('Logged out.');
+}
+
+async function checkout(){
+  if(!customerUser){
+    toast('Please log in or register before checkout.');
+    location.hash='#staff';
+    showAuthChoice();
+    return;
+  }
+  if(!Object.keys(cart).length)return toast('Your cart is empty.');
+  if(!confirm('Complete this test-mode payment and place your order? No real money will be charged.'))return;
+  try{
+    const result=await api('orders',{method:'POST',body:{}});
+    cart={};
+    await Promise.all([loadMeds(),customerLoad()]);
+    toast('Order placed successfully. Order #'+(result.id||result.order_id||'created'));
+  }catch(e){
+    toast(e.message);
+    await loadMeds();
+  }
+}
+
+/* Manager CRM */
+async function loadCRM(){
+  try{
+    const [c,o]=await Promise.all([
+      api('crm/customers'),
+      api('crm/orders')
+    ]);
+    crmCustomers=Array.isArray(c)?c:(c.customers||[]);
+    crmOrders=Array.isArray(o)?o:(o.orders||[]);
+    if(user?.role==='Manager'&&tab==='CRM')$('#tab').innerHTML=CRM();
+  }catch(e){toast('CRM: '+e.message)}
+}
+
+function CRM(){
+  const customers=crmCustomers.map(c=>{
+    const group=c.group_name||c.group||'New';
+    const discount=c.discount_percent??c.discount??0;
+    const count=c.order_count??c.orders_count??c.orders??0;
+    const spent=c.total_spent??c.spent??0;
+    return `<tr>
+      <td><b>${esc(c.name||'Customer')}</b><br><span class="muted">${esc(c.email||'')}</span></td>
+      <td>${esc(group)}</td><td>${esc(discount)}%</td>
+      <td>${esc(count)}</td><td>${fmt(spent)}</td>
+    </tr>`;
+  }).join('');
+
+  const orders=crmOrders.map(o=>{
+    const status=o.status||'Order placed';
+    const id=o.id;
+    return `<tr>
+      <td>#${esc(id)}</td>
+      <td>${esc(o.customer_email||o.email||'')}</td>
+      <td>${fmt(o.total||0)}</td>
+      <td>${esc(status)}</td>
+      <td><select id="crm-status-${Number(id)}">
+        ${['Order placed','Packing','Ready for pickup','Completed'].map(x=>`<option ${x===status?'selected':''}>${x}</option>`).join('')}
+      </select>
+      <button class="btn sm" onclick="changeOrderStatus(${Number(id)})">Save</button></td>
+    </tr>`;
+  }).join('');
+
+  return `<div class="tool" style="justify-content:space-between">
+    <div><h3 style="margin:0">Customer Relationship Management</h3>
+    <p class="muted">Customer groups, discounts, order history and order status management.</p></div>
+    <button class="btn" onclick="loadCRM()">Refresh CRM</button>
+  </div>
+  <div class="stats">
+    <div class="stat"><b>${crmCustomers.length}</b>Customers</div>
+    <div class="stat"><b>${crmOrders.length}</b>Orders</div>
+    <div class="stat"><b>${crmCustomers.filter(c=>(c.group_name||c.group)==='VIP').length}</b>VIP customers</div>
+    <div class="stat"><b>${crmOrders.filter(o=>o.status!=='Completed').length}</b>Active orders</div>
+  </div>
+  <div class="panel">
+    <h3>Customer groups</h3>
+    <p class="muted">New: 0% discount · Regular: 5% discount · VIP: 10% discount. Groups are based on completed orders.</p>
+    <div class="tw"><table>
+      <tr><th>Customer</th><th>Group</th><th>Discount</th><th>Orders</th><th>Total spent</th></tr>
+      ${customers||'<tr><td colspan="5">No customers found.</td></tr>'}
+    </table></div>
+  </div>
+  <div class="panel" style="margin-top:18px">
+    <h3>All customer orders</h3>
+    <div class="tw"><table>
+      <tr><th>Order</th><th>Customer</th><th>Total</th><th>Status</th><th>Update status</th></tr>
+      ${orders||'<tr><td colspan="5">No orders found.</td></tr>'}
+    </table></div>
+  </div>`;
+}
+
+async function changeOrderStatus(id){
+  const status=$('#crm-status-'+id)?.value;
+  try{
+    await api('orders/'+id,{method:'PATCH',body:{status}});
+    toast('Order status updated.');
+    await loadCRM();
+  }catch(e){toast(e.message)}
+}
+
 /* routing */
-function route(){const s=location.hash==='#staff';
-  $('#v-shop').classList.toggle('hide',s);$('#v-staff').classList.toggle('hide',!s);
-  $('#n-shop').classList.toggle('on',!s);$('#n-staff').classList.toggle('on',s)}
+function route(){
+  const staffPage=location.hash==='#staff';
+  $('#v-shop').classList.toggle('hide',staffPage);
+  $('#v-staff').classList.toggle('hide',!staffPage);
+  $('#n-shop').classList.toggle('on',!staffPage);
+  $('#n-staff').classList.toggle('on',staffPage);
+  if(staffPage&&!user&&!customerUser)showAuthChoice();
+}
+
 addEventListener('hashchange',route);
 
 /* shop */
@@ -202,10 +500,27 @@ function renderShop(){
   <div class="price">${fmt(m.price)}</div>
   ${m.rx?'<button class="btn ghost sm" onclick="toast(\'Bring your prescription to the counter.\')">Ask a pharmacist</button>':`<button class="btn sm" ${m.qty?'':'disabled'} onclick="addCart(${m.id})">Add to pickup list</button>`}</div>`}).join(''):'<p class="muted">No products match your search. Try a shorter name.</p>';
   const ids=Object.keys(cart).filter(i=>meds.some(x=>x.id==i));let t=0;
-  $('#cart').innerHTML=(ids.length?ids.map(i=>{const m=meds.find(x=>x.id==i);t+=m.price*cart[i];return`<div class="row"><span>${esc(m.name)} × ${cart[i]}</span><span>${fmt(m.price*cart[i])}</span></div>`}).join('')+`<div class="tot"><span>Total</span><span>${fmt(t)}</span></div><button class="btn" style="width:100%" onclick="reserve()">Reserve for pickup</button>`:'<p class="muted">Your list is empty. Add products to reserve them.</p>')+(user?`<p class="muted">Saved to ${esc(user.email)}.</p>`:'<p class="muted">Log in to save this list to your account.</p>');
+  $('#cart').innerHTML=(ids.length?ids.map(i=>{const m=meds.find(x=>x.id==i);t+=m.price*cart[i];return`<div class="row"><span>${esc(m.name)} × ${cart[i]}</span><span>${fmt(m.price*cart[i])}</span></div>`}).join('')+`<div class="tot"><span>Total</span><span>${fmt(t)}</span></div><button class="btn" style="width:100%" onclick="checkout()">Pay in test mode & place order</button>`:'<p class="muted">Your list is empty. Add products to reserve them.</p>')+((user||customerUser)?`<p class="muted">Saved to ${esc((user||customerUser).email)}.</p>`:'<p class="muted">Your list is temporary. Log in to save it to your account.</p>');
 }
-function saveCart(){if(user)api('cart',{method:'PUT',body:{items:cart}}).catch(()=>toast('Could not save your pickup list.'))}
-function addCart(id){const m=meds.find(x=>x.id===id);if((cart[id]||0)>=m.qty)return toast('Only '+m.qty+' in stock.');cart[id]=(cart[id]||0)+1;saveCart();renderShop()}
+function saveCart(){
+  if(user||customerUser){
+    api('cart',{method:'PUT',body:{items:cart}})
+      .catch(()=>toast('Could not save your pickup list.'));
+  }
+}
+
+function addCart(id){
+  const m=meds.find(x=>Number(x.id)===Number(id));
+  if(!m)return toast('Product not found. Refresh the page and try again.');
+  const available=Number(m.qty)||0;
+  if(available<=0)return toast('This product is out of stock.');
+  if(Number(cart[id]||0)>=available)return toast('Only '+available+' units in stock.');
+  cart[id]=Number(cart[id]||0)+1;
+  saveCart();
+  renderShop();
+  toast(m.name+' added to your pickup list.');
+}
+
 function reserve(){cart={};saveCart();renderShop();toast('Reserved. Collect at the counter today.')}
 $('#q').addEventListener('input',e=>{shopQ=e.target.value.toLowerCase().trim();renderShop()});
 
@@ -221,15 +536,16 @@ async function startSession(u,fresh){
   try{const c=await api('cart');const saved={...c.items};Object.keys(cart).forEach(k=>saved[k]=(saved[k]||0)+cart[k]);cart=saved;saveCart()}catch(e){}
   await loadDaily();renderStaff();renderShop();if(fresh)toast('Logged in as '+u.email)}
 function endSession(){token=null;try{sessionStorage.removeItem('ml_token')}catch(e){}user=null;cart={};daily=[];
-  $('#portal').classList.add('hide');$('#login').classList.remove('hide');$('#n-staff').textContent='Log in';$('#em').value='';renderShop()}
+  $('#portal').classList.add('hide');$('#login').classList.add('hide');$('#n-staff').textContent='Log in';$('#em').value='';showAuthChoice();renderShop()}
 function signOut(){api('logout',{method:'POST'}).catch(()=>{});endSession()}
 
 /* staff */
 function renderStaff(){
-  const T=user.role==='Manager'?['Dashboard','Inventory','New sale','Reports']:['Dashboard','Inventory','New sale'];
+  const T=user.role==='Manager'?['Dashboard','Inventory','New sale','Reports','CRM']:['Dashboard','Inventory','New sale'];
   $('#hello').textContent=`Hello, ${user.name} (${user.role})`;
   $('#tabs').innerHTML=T.map(t=>`<button class="${t===tab?'on':''}" onclick="tab='${t}';renderStaff()">${t}</button>`).join('');
-  $('#tab').innerHTML=({Dashboard,Inventory,'New sale':Sale,Reports})[tab]();
+  $('#tab').innerHTML=({Dashboard,Inventory,'New sale':Sale,Reports,CRM})[tab]();
+  if(tab==='CRM')loadCRM();
 }
 const low=()=>meds.filter(m=>m.qty<=m.min),soon=()=>meds.filter(m=>days(m.exp)<=90).sort((a,b)=>days(a.exp)-days(b.exp));
 const todayTotal=()=>(daily.find(d=>d.date===iso(0))||{total:0}).total;
@@ -279,7 +595,17 @@ function Reports(){
 
 (async function init(){
   route();renderShop();await loadMeds();
-  if(token){try{const r=await api('me');await startSession(r.user,false)}catch(e){}}
+  if(token){
+    try{
+      const r=await api('me');
+      if(r.user?.role==='Customer'){
+        customerUser=r.user;
+        await customerLoad();
+      }else{
+        await startSession(r.user,false);
+      }
+    }catch(e){}
+  }
   setInterval(loadMeds,10000);
 })();
 </script>
