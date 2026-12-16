@@ -30,8 +30,8 @@ Three user roles work in one system:
 | **E-commerce** | Public shop, cart saved per account, online checkout with a test payment. Prescription (Rx) medicines cannot be ordered online. Online orders are saved as sales, so stock and reports stay consistent. |
 | **CRM** | Customer accounts and automatic groups based on completed orders: **New** (0%), **Regular** (2+ completed orders, 5% discount), **VIP** (5+ completed orders, 10% discount). The manager sees all customers, their spending, and all online orders. |
 | **Order workflow** | Order placed, Packing, Ready for pickup, Out for delivery, Delivered, Completed. Updated by the manager. |
-| **BI** | `medlife_pharmacy_powerbi.csv`: 429 order lines, 240 orders, 64 customers, 14 medicines, Jan to Dec 2026, in-store and online channels, 5 cities. Built for a Power BI dashboard. The in-app Dashboard and Reports tabs show live KPIs and daily sales. |
-| **AI** | Demand forecasting based on the BI dataset is planned and is not part of the running application yet. |
+| **BI dashboard** | Manager tab **Dashboard**: 4 numbers from the live database, each with the decision it supports: revenue for 30 days (promo and purchasing), medicines to reorder (supplier orders), value of expiring stock (discount or return), open online orders (staffing for packing and delivery). Also a revenue chart, top 5 products and the daily stock and expiry alerts. It updates when a sale, order or delivery changes the data. `medlife_pharmacy_powerbi.csv` (429 order lines, 240 orders, 64 customers) is the same history for Power BI. |
+| **AI: demand forecast** | Tab **AI Forecast** (staff and manager). For each medicine the server forecasts demand for the next 14 days (exponential smoothing of weekly sales over the last 26 weeks), compares it with the stock, and gives advice (Reorder now, Reorder soon, OK) and a suggested order size. The model is tested on weeks it has not seen: error for the whole pharmacy about 6%, per medicine about 84% against 111% for a naive guess (one medicine sells only 0 to 3 units a week). A supplier lead time of 7 days is assumed. The **Receive** button records a delivery and the advice updates. |
 
 ## 3. How to run
 
@@ -75,7 +75,8 @@ Password for the five staff accounts: `medlife12345`. Customer passwords are cho
 2. Log in as `manager@kbtu.kz`, open the **CRM** tab, and see the new customer and the order.
 3. Change the order status up to **Completed**. After 2 completed orders the customer becomes **Regular** (5% discount).
 4. Log in as a pharmacist, make an in-store sale on **New sale**, and watch stock decrease on **Inventory**.
-5. Open **Dashboard** and **Reports** to see sales and low-stock or expiring items.
+5. Open **Dashboard**: revenue, open online orders and the alerts have changed. Open **AI Forecast**: the medicine that was ordered now has less stock and a shorter "Stock lasts". Press **Receive** on a reorder suggestion and the advice returns to OK.
+6. Open **Reports** to see daily, weekly and monthly sales.
 
 ## 6. Database (`data/medlife.db`, SQLite)
 
@@ -84,9 +85,12 @@ Password for the five staff accounts: `medlife12345`. Customer passwords are cho
 | `accounts` | email, name, role (Manager, Pharmacist, Customer), salted password hash |
 | `meds` | medicines, price, stock, minimum stock, expiry date, prescription flag |
 | `carts` | each user's cart |
-| `sales`, `sale_lines` | completed sales (in-store and online), used for reports |
+| `sales`, `sale_lines` | completed sales (in-store and online), used for reports, the dashboard and the forecast |
 | `customer_profiles` | CRM group and discount per customer |
 | `orders` | online orders: status, payment status, subtotal, total, linked sale |
+| `meta` | flag that the sales history was already loaded |
+
+**Sales history.** On the first start the server loads `medlife_pharmacy_powerbi.csv` into these tables: 240 sales, 37 online customers (accounts `customerNN@example.kz`, nobody can log in with them) and their orders. Dates are shifted so that the history ends yesterday, so the dashboard and forecast work on any day. The old random daily totals are removed. To load it again, delete `data/medlife.db`.
 
 Tables missing from an older database file are created automatically on start. To reset to the starting data, stop the server and delete `data/medlife.db`; a fresh one is created on the next start.
 
@@ -125,3 +129,5 @@ Note: `docs/part2/system-design.md` is the design-stage document (it describes a
 | Gizatulina Ayaulym | System Design and Diagrams |
 | Kabizhan Arnur | Application Development and Database |
 | Bazarbay Imangali | BI Dashboard and AI Component |
+
+(The Dashboard and AI Forecast tabs in this version were added to the code; Imangali must be able to explain them: see `server.js`, functions `forecast()` and `dashboard()`.)
