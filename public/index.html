@@ -48,6 +48,15 @@ h2{font-size:1.5rem;margin:40px 0 14px;letter-spacing:-.01em}
 .t-ok{background:#e3f6ec;color:var(--ok)}.t-warn{background:#fff1d6;color:var(--warn)}.t-bad{background:#fde6e6;color:var(--bad)}.t-rx{background:var(--sky);color:var(--blue)}
 .cart{border:1px solid var(--line);border-radius:14px;padding:18px;position:sticky;top:90px;background:var(--bg)}
 .cart h3{margin:0 0 10px}
+.cart-page{max-width:850px;margin:20px auto}
+.cart-item{display:grid;grid-template-columns:1fr auto auto;gap:18px;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}
+.cart-item h3{margin:0;font-size:1rem}
+.cart-qty{display:flex;align-items:center;gap:10px}
+.cart-qty button{border:1px solid var(--line);background:#fff;border-radius:8px;padding:4px 11px;font-weight:700}
+.cart-summary{margin:22px 0 0 auto;max-width:360px;padding:20px;border:1px solid var(--line);border-radius:14px;background:var(--bg)}
+.cart-summary .row{font-size:1rem}
+.cart-empty{text-align:center;padding:55px 20px;border:1px dashed var(--line);border-radius:14px}
+@media(max-width:600px){.cart-item{grid-template-columns:1fr auto;gap:10px}.cart-item .cart-qty{grid-column:1}.cart-item .cart-remove{grid-column:2;grid-row:1}}
 .row{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:.92rem}
 .tot{display:flex;justify-content:space-between;font-weight:800;margin:12px 0}
 .how{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
@@ -97,7 +106,11 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
 <body>
 <header><div class="bar">
   <div class="logo"><i>+</i>MedLife Pharmacy</div>
-  <nav><a href="#shop" id="n-shop">Shop</a><a href="#staff" id="n-staff">Log in</a></nav>
+  <nav>
+    <a href="#shop" id="n-shop">Shop</a>
+    <a href="#cart" id="n-cart">Cart (<span id="cart-count">0</span>)</a>
+    <a href="#staff" id="n-staff">Log in</a>
+  </nav>
 </div></header>
 <main>
 
@@ -119,7 +132,7 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
   <div class="chips" id="chips"></div>
   <div class="shop">
     <div class="grid" id="grid"></div>
-    <aside class="cart"><h3>Your pickup list</h3><div id="cart"></div></aside>
+    <div id="cart" class="hide"></div>
   </div>
 
   <h2>How pickup works</h2>
@@ -128,6 +141,12 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
     <div><b>Reserve</b>We set your items aside at the counter.</div>
     <div><b>Collect</b>Pay and pick up. Prescription items need your prescription.</div>
   </div>
+</section>
+
+<section id="v-cart" class="hide">
+  <h2>Shopping Cart</h2>
+  <p class="muted">Review your products before placing your order.</p>
+  <div id="cart-page"></div>
 </section>
 
 <section id="v-staff" class="hide">
@@ -393,7 +412,10 @@ async function checkout(){
   try{
     const result=await api('orders',{method:'POST',body:{}});
     cart={};
+    saveCart();
     await Promise.all([loadMeds(),customerLoad()]);
+    renderShop();
+    location.hash='#shop';
     toast('Order placed successfully. Order #'+(result.id||result.order_id||'created'));
   }catch(e){
     toast(e.message);
@@ -436,7 +458,7 @@ function CRM(){
       <td>${fmt(o.total||0)}</td>
       <td>${esc(status)}</td>
       <td><select id="crm-status-${Number(id)}">
-        ${['Order placed','Packing','Ready for pickup','Completed'].map(x=>`<option ${x===status?'selected':''}>${x}</option>`).join('')}
+        ${['Order placed','Packing','Ready for pickup','Out for delivery','Delivered','Completed'].map(x=>`<option ${x===status?'selected':''}>${x}</option>`).join('')}
       </select>
       <button class="btn sm" onclick="changeOrderStatus(${Number(id)})">Save</button></td>
     </tr>`;
@@ -451,7 +473,7 @@ function CRM(){
     <div class="stat"><b>${crmCustomers.length}</b>Customers</div>
     <div class="stat"><b>${crmOrders.length}</b>Orders</div>
     <div class="stat"><b>${crmCustomers.filter(c=>(c.group_name||c.group)==='VIP').length}</b>VIP customers</div>
-    <div class="stat"><b>${crmOrders.filter(o=>o.status!=='Completed').length}</b>Active orders</div>
+    <div class="stat"><b>${crmOrders.filter(o=>!['Completed','Delivered'].includes(o.status)).length}</b>Active orders</div>
   </div>
   <div class="panel">
     <h3>Customer groups</h3>
@@ -482,11 +504,19 @@ async function changeOrderStatus(id){
 /* routing */
 function route(){
   const staffPage=location.hash==='#staff';
-  $('#v-shop').classList.toggle('hide',staffPage);
+  const cartPage=location.hash==='#cart';
+
+  $('#v-shop').classList.toggle('hide',staffPage||cartPage);
+  $('#v-cart').classList.toggle('hide',!cartPage);
   $('#v-staff').classList.toggle('hide',!staffPage);
-  $('#n-shop').classList.toggle('on',!staffPage);
+
+  $('#n-shop').classList.toggle('on',!staffPage&&!cartPage);
+  $('#n-cart').classList.toggle('on',cartPage);
   $('#n-staff').classList.toggle('on',staffPage);
+
   if(staffPage&&!user&&!customerUser)showAuthChoice();
+  if(cartPage)renderCartPage();
+  updateCartBadge();
 }
 
 addEventListener('hashchange',route);
@@ -498,14 +528,96 @@ function renderShop(){
   $('#grid').innerHTML=list.length?list.map(m=>{const[s,c]=status(m);return`<div class="card"><div class="ic">${ICON[m.cat]||'💊'}</div><h3>${esc(m.name)}</h3><span class="muted">${esc(m.cat)}</span>
   <div><span class="tag ${c}">${s}</span> ${m.rx?'<span class="tag t-rx">Prescription</span>':''}</div>
   <div class="price">${fmt(m.price)}</div>
-  ${m.rx?'<button class="btn ghost sm" onclick="toast(\'Bring your prescription to the counter.\')">Ask a pharmacist</button>':`<button class="btn sm" ${m.qty?'':'disabled'} onclick="addCart(${m.id})">Add to pickup list</button>`}</div>`}).join(''):'<p class="muted">No products match your search. Try a shorter name.</p>';
-  const ids=Object.keys(cart).filter(i=>meds.some(x=>x.id==i));let t=0;
-  $('#cart').innerHTML=(ids.length?ids.map(i=>{const m=meds.find(x=>x.id==i);t+=m.price*cart[i];return`<div class="row"><span>${esc(m.name)} × ${cart[i]}</span><span>${fmt(m.price*cart[i])}</span></div>`}).join('')+`<div class="tot"><span>Total</span><span>${fmt(t)}</span></div><button class="btn" style="width:100%" onclick="checkout()">Pay in test mode & place order</button>`:'<p class="muted">Your list is empty. Add products to reserve them.</p>')+((user||customerUser)?`<p class="muted">Saved to ${esc((user||customerUser).email)}.</p>`:'<p class="muted">Your list is temporary. Log in to save it to your account.</p>');
+  ${m.rx?'<button class="btn ghost sm" onclick="toast(\'Bring your prescription to the counter.\')">Ask a pharmacist</button>':`<button class="btn sm" ${m.qty?'':'disabled'} onclick="addCart(${m.id})">Add to cart</button>`}</div>`}).join(''):'<p class="muted">No products match your search. Try a shorter name.</p>';
+  updateCartBadge();
+  renderCartPage();
 }
+function updateCartBadge(){
+  const count=Object.values(cart).reduce((sum,n)=>sum+Number(n||0),0);
+  const badge=$('#cart-count');
+  if(badge)badge.textContent=String(count);
+}
+
+function renderCartPage(){
+  const root=$('#cart-page');
+  if(!root)return;
+
+  const ids=Object.keys(cart).filter(id=>meds.some(m=>Number(m.id)===Number(id)));
+  if(!ids.length){
+    root.innerHTML=`<div class="cart-empty">
+      <h3>Your cart is empty</h3>
+      <p class="muted">Browse our products and add something to your cart.</p>
+      <button class="btn" onclick="location.hash='#shop'">Continue shopping</button>
+    </div>`;
+    updateCartBadge();
+    return;
+  }
+
+  let total=0;
+  const rows=ids.map(id=>{
+    const m=meds.find(x=>Number(x.id)===Number(id));
+    const qty=Number(cart[id]||0);
+    const subtotal=Number(m.price)*qty;
+    total+=subtotal;
+    return `<div class="cart-item">
+      <div>
+        <h3>${esc(m.name)}</h3>
+        <span class="muted">${fmt(m.price)} each</span>
+      </div>
+      <div class="cart-qty">
+        <button onclick="changeCartQty(${Number(id)},-1)" aria-label="Decrease quantity">−</button>
+        <b>${qty}</b>
+        <button onclick="changeCartQty(${Number(id)},1)" aria-label="Increase quantity">+</button>
+      </div>
+      <div>
+        <b>${fmt(subtotal)}</b>
+        <button class="btn ghost sm cart-remove" onclick="removeCartItem(${Number(id)})">Remove</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  root.innerHTML=`<div class="cart-page">
+    ${rows}
+    <div class="cart-summary">
+      <div class="row"><span>Subtotal</span><b>${fmt(total)}</b></div>
+      <div class="row"><span>Discount</span><b>Calculated at checkout</b></div>
+      <div class="tot"><span>Total</span><span>${fmt(total)}</span></div>
+      <button class="btn" style="width:100%" onclick="checkout()">Proceed to checkout</button>
+      <button class="btn ghost" style="width:100%;margin-top:10px" onclick="location.hash='#shop'">Continue shopping</button>
+      <p class="muted">Test payment only. No real money will be charged.</p>
+    </div>
+  </div>`;
+  updateCartBadge();
+}
+
+function changeCartQty(id,delta){
+  const m=meds.find(x=>Number(x.id)===Number(id));
+  if(!m)return;
+  const next=Number(cart[id]||0)+delta;
+  if(next<1){
+    removeCartItem(id);
+    return;
+  }
+  if(next>Number(m.qty||0)){
+    toast('Only '+m.qty+' units in stock.');
+    return;
+  }
+  cart[id]=next;
+  saveCart();
+  renderShop();
+}
+
+function removeCartItem(id){
+  delete cart[id];
+  saveCart();
+  renderShop();
+  toast('Product removed from cart.');
+}
+
 function saveCart(){
   if(user||customerUser){
     api('cart',{method:'PUT',body:{items:cart}})
-      .catch(()=>toast('Could not save your pickup list.'));
+      .catch(()=>toast('Could not save your cart.'));
   }
 }
 
@@ -518,7 +630,7 @@ function addCart(id){
   cart[id]=Number(cart[id]||0)+1;
   saveCart();
   renderShop();
-  toast(m.name+' added to your pickup list.');
+  toast(m.name+' added to your cart.');
 }
 
 function reserve(){cart={};saveCart();renderShop();toast('Reserved. Collect at the counter today.')}
