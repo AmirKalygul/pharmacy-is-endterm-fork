@@ -545,6 +545,8 @@ async function api(req, parts, b) {
         'Order placed',
         'Packing',
         'Ready for pickup',
+        'Out for delivery',
+        'Delivered',
         'Completed'
       ];
 
