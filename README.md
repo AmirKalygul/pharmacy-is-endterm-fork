@@ -82,5 +82,5 @@ To reset to the starting data, stop the server and delete `data/medlife.db`; a f
 |---|---|
 | Kalygul Amir | Business Analysis and Requirements |
 | Gizatulina Ayaulym | System Design and Diagrams |
-| Member 3 | Application Development and Database |
-| Member 4 | BI Dashboard and AI Component |
+| Kabizhan Arnur | Application Development and Database |
+| Bazarbay Imangali| BI Dashboard and AI Component |
