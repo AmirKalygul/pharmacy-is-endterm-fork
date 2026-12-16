@@ -90,6 +90,18 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--navy);color:#fff;padding:12px 20px;border-radius:12px;z-index:20;opacity:0;pointer-events:none;transition:opacity .2s}
 .toast.on{opacity:1}
 .hide{display:none!important}
+/* dashboard and AI forecast */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:18px 0}
+.kpi{border:1px solid var(--line);border-radius:14px;padding:16px;background:#fff;display:flex;flex-direction:column;gap:4px}
+.kpi .kl{font-size:.75rem;font-weight:800;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.kpi b{font-size:1.8rem;line-height:1.15}
+.kpi .kd{font-size:.85rem;font-weight:700}
+.kpi .dec{margin-top:6px;padding:8px 10px;border-radius:10px;background:var(--sky);font-size:.82rem}
+.up{color:var(--ok)}.down{color:var(--bad)}
+.chart{width:100%;height:auto;display:block}
+.chart text{font:11px "Plus Jakarta Sans",system-ui,sans-serif;fill:#5a6b8c}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:.8rem;color:var(--mut);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}
 #customer-area{margin-bottom:28px}
 .customer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
 .customer-box{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:16px}
@@ -416,7 +428,7 @@ async function checkout(){
     await Promise.all([loadMeds(),customerLoad()]);
     renderShop();
     location.hash='#shop';
-    toast('Order placed successfully. Order #'+(result.id||result.order_id||'created'));
+    toast('Order placed successfully. Order #'+(result.orderId||result.id||'created'));
   }catch(e){
     toast(e.message);
     await loadMeds();
@@ -440,7 +452,7 @@ function CRM(){
   const customers=crmCustomers.map(c=>{
     const group=c.group_name||c.group||'New';
     const discount=c.discount_percent??c.discount??0;
-    const count=c.order_count??c.orders_count??c.orders??0;
+    const count=c.total_orders??c.order_count??c.orders_count??c.orders??0;
     const spent=c.total_spent??c.spent??0;
     return `<tr>
       <td><b>${esc(c.name||'Customer')}</b><br><span class="muted">${esc(c.email||'')}</span></td>
@@ -653,19 +665,85 @@ function signOut(){api('logout',{method:'POST'}).catch(()=>{});endSession()}
 
 /* staff */
 function renderStaff(){
-  const T=user.role==='Manager'?['Dashboard','Inventory','New sale','Reports','CRM']:['Dashboard','Inventory','New sale'];
+  const T=user.role==='Manager'?['Dashboard','AI Forecast','Inventory','New sale','Reports','CRM']:['Dashboard','AI Forecast','Inventory','New sale'];
   $('#hello').textContent=`Hello, ${user.name} (${user.role})`;
   $('#tabs').innerHTML=T.map(t=>`<button class="${t===tab?'on':''}" onclick="tab='${t}';renderStaff()">${t}</button>`).join('');
-  $('#tab').innerHTML=({Dashboard,Inventory,'New sale':Sale,Reports,CRM})[tab]();
+  $('#tab').innerHTML=({Dashboard,'AI Forecast':Forecast,Inventory,'New sale':Sale,Reports,CRM})[tab]();
   if(tab==='CRM')loadCRM();
+  if(tab==='Dashboard'&&user.role==='Manager')loadDash();
+  if(tab==='AI Forecast')loadForecast();
 }
 const low=()=>meds.filter(m=>m.qty<=m.min),soon=()=>meds.filter(m=>days(m.exp)<=90).sort((a,b)=>days(a.exp)-days(b.exp));
 const todayTotal=()=>(daily.find(d=>d.date===iso(0))||{total:0}).total;
-function Dashboard(){
-  return`<div class="stats"><div class="stat"><b>${meds.length}</b>Products tracked</div><div class="stat"><b>${low().length}</b>Low or out of stock</div><div class="stat"><b>${soon().length}</b>Expiring within 90 days</div><div class="stat"><b>${fmt(todayTotal())}</b>Sales today</div></div>
-  <div class="two"><div class="panel"><h3>Stock alerts</h3>${low().map(m=>`<div class="row"><span>${esc(m.name)}</span><span><span class="tag ${status(m)[1]}">${m.qty} left (min ${m.min})</span> <button class="btn ghost sm" onclick="restock(${m.id})">+20</button></span></div>`).join('')||'<p class="muted">All products are above minimum stock.</p>'}</div>
+function opsStats(){
+  return`<div class="stats"><div class="stat"><b>${meds.length}</b>Products tracked</div><div class="stat"><b>${low().length}</b>Low or out of stock</div><div class="stat"><b>${soon().length}</b>Expiring within 90 days</div><div class="stat"><b>${fmt(todayTotal())}</b>Sales today</div></div>`}
+function opsPanels(){
+  return`<div class="two"><div class="panel"><h3>Stock alerts</h3>${low().map(m=>`<div class="row"><span>${esc(m.name)}</span><span><span class="tag ${status(m)[1]}">${m.qty} left (min ${m.min})</span> <button class="btn ghost sm" onclick="restock(${m.id})">+20</button></span></div>`).join('')||'<p class="muted">All products are above minimum stock.</p>'}</div>
   <div class="panel"><h3>Expiration monitor</h3>${soon().map(m=>{const d=days(m.exp);return`<div class="row"><span>${esc(m.name)}</span><span class="tag ${d<=0?'t-bad':d<=30?'t-warn':'t-rx'}">${d<=0?'Expired':d+' days'}</span></div>`}).join('')||'<p class="muted">No medicines are close to expiry.</p>'}</div></div>`}
-async function restock(id){try{await api('meds/'+id+'/restock',{method:'POST',body:{amount:20}});await loadMeds();renderStaff();toast('Delivery recorded: +20 units.')}catch(e){toast(e.message)}}
+function OpsDashboard(){return opsStats()+opsPanels()}
+/* Dashboard (manager) and AI forecast: numbers come from /api/dashboard and /api/forecast */
+let dash=null,dashKey='',fc=null,fcKey='',fcSel=null;
+async function loadDash(){
+  try{const d=await api('dashboard'),k=JSON.stringify({...d,asOf:0});if(k===dashKey&&dash)return;dashKey=k;dash=d;
+    if(user?.role==='Manager'&&tab==='Dashboard')$('#tab').innerHTML=Dashboard()}
+  catch(e){if(tab==='Dashboard')toast('Dashboard: '+e.message)}}
+async function loadForecast(){
+  try{const d=await api('forecast'),k=JSON.stringify(d);if(k===fcKey&&fc)return;fcKey=k;fc=d;
+    if(user&&tab==='AI Forecast'&&!/INPUT|SELECT/.test(document.activeElement.tagName))$('#tab').innerHTML=Forecast()}
+  catch(e){if(tab==='AI Forecast')toast('Forecast: '+e.message)}}
+const delta=p=>p===null?'':`<span class="kd ${p>=0?'up':'down'}">${p>=0?'▲':'▼'} ${Math.abs(p)}% vs previous 30 days</span>`;
+function barsSvg(vals,labels,opt={}){
+  const W=640,H=opt.h||170,L=8,B=22,T=10,n=vals.length,mx=Math.max(1,...vals),bw=(W-L*2)/n,fut=opt.future||0;
+  const bars=vals.map((v,i)=>{const h=(H-B-T)*v/mx,x=L+i*bw+bw*.12,y=H-B-h,f=i>=n-fut;
+    return`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw*.76).toFixed(1)}" height="${Math.max(h,v?2:0).toFixed(1)}" rx="3" fill="${f?'#9db9ee':'#1257d6'}"><title>${esc(labels[i])}: ${esc(opt.fmt?opt.fmt(v):v)}</title></rect>`}).join('');
+  const every=Math.ceil(n/8),ticks=labels.map((l,i)=>i%every===0||(i===n-1&&(n-1)%every>=every/2)?`<text x="${(L+i*bw+bw/2).toFixed(1)}" y="${H-6}" text-anchor="middle">${esc(l)}</text>`:'').join('');
+  return`<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opt.label||'Chart')}"><line x1="${L}" x2="${W-L}" y1="${H-B}" y2="${H-B}" stroke="#d6e2f7" stroke-width="2"/>${bars}${ticks}</svg>`}
+function Dashboard(){
+  if(user.role!=='Manager')return OpsDashboard();
+  if(!dash)return'<p class="muted" style="margin-top:20px">Loading the dashboard…</p>';
+  const d=dash,r=d.revenue,o=d.openOrders;
+  const kpi=(label,value,sub,decision)=>`<div class="kpi"><span class="kl">${label}</span><b>${value}</b>${sub}<div class="dec"><b style="font-size:inherit;display:inline">Decision:</b> ${decision}</div></div>`;
+  return`<div class="kpis">
+    ${kpi('Revenue, last 30 days',fmt(r.last30),delta(r.changePct)+`<span class="muted">Online share: ${r.onlineShare}%</span>`,
+      r.changePct!==null&&r.changePct<0?'Sales are falling: start a promo for the Regular and New customer groups.':'Sales are stable or growing: keep the current purchasing plan and promo budget.')}
+    ${kpi('Medicines to reorder (AI)',d.reorder.now+d.reorder.soon,`<span class="kd ${d.reorder.now?'down':'up'}">${d.reorder.now} now · ${d.reorder.soon} soon</span><span class="muted">${esc(d.reorder.names.join(', ')||'Nothing urgent')}</span>`,
+      'Which supplier orders to place today, so popular medicines do not run out.')}
+    ${kpi('Expiring or expired stock',fmt(d.expiring.value),`<span class="kd ${d.expiring.count?'down':'up'}">${d.expiring.count} products within 90 days</span><span class="muted">${esc(d.expiring.names.join(', ')||'None')}</span>`,
+      'Sell these first: discount them, move them to the front, or return them to the supplier.')}
+    ${kpi('Open online orders',o.count,`<span class="kd ${o.count>5?'down':'up'}">${o.byStatus.map(x=>x.n+' '+esc(x.status)).join(' · ')||'All orders are finished'}</span>`,
+      'How many staff to put on packing and delivery today. Customers wait less when this number stays low.')}
+  </div>
+  <div class="two">
+    <div class="panel"><h3>Revenue per day, last 30 days</h3>${barsSvg(d.daily.map(x=>x.total),d.daily.map(x=>x.date.slice(5)),{fmt:fmt,label:'Revenue per day'})}
+      <p class="muted">Every sale in the shop and every online order is counted. Hover a bar to see the value.</p></div>
+    <div class="panel"><h3>Top 5 products by revenue (30 days)</h3>
+      <div class="tw"><table><tr><th>Product</th><th>Units</th><th>Revenue</th></tr>${d.top.map(t=>`<tr><td>${esc(t.name)}</td><td>${t.units}</td><td>${fmt(t.revenue)}</td></tr>`).join('')||'<tr><td colspan="3" class="muted">No sales yet.</td></tr>'}</table></div>
+      <p class="muted">Use it to decide what to keep in stock first and what to promote.</p></div>
+  </div>
+  <h3 style="margin:26px 0 0">Daily operations</h3>${opsPanels()}`}
+const ACT={'Reorder now':'t-bad','Reorder soon':'t-warn','OK':'t-ok'};
+const cover=n=>n===null?'no sales':n>365?'> 1 year':n+' days';
+function Forecast(){
+  if(!fc)return'<p class="muted" style="margin-top:20px">Calculating the forecast…</p>';
+  const a=fc.accuracy,m=fc.model,sel=fc.items.find(i=>i.id===fcSel)||fc.items[0];
+  const wk=m.weeks,labels=[...Array(wk).keys()].map(i=>'W'+(i-wk+1)).concat(['next','next+1']);
+  const vals=sel.history.concat([sel.perWeek,sel.perWeek]);
+  const urgent=fc.items.filter(i=>i.action!=='OK');
+  return`<div class="panel" style="margin-top:18px"><h3>AI demand forecast and reorder suggestions</h3>
+    <p class="muted">For each medicine the model learns from the last ${wk} weeks of real sales (shop and online) and predicts the next ${m.horizonDays} days. It then compares the forecast with the stock on the shelf. The calculation runs again every time a sale, an order or a delivery changes the data.</p>
+    <div class="stats"><div class="stat"><b>${urgent.length}</b>Medicines to reorder</div><div class="stat"><b>${a.totalError===null?'–':a.totalError+'%'}</b>Forecast error, whole pharmacy</div><div class="stat"><b>${a.itemError===null?'–':a.itemError+'%'}</b>Error per medicine (naive guess: ${a.naiveItemError}%)</div></div>
+    <p class="muted">Accuracy was measured on weeks the model had not seen (${a.cases} tests of a 2-week forecast). One medicine sells only 0 to 3 units a week, so the error for a single medicine is high; for the whole pharmacy it is small. Use the forecast to rank which medicines run out first. Lead time from a supplier is assumed to be ${m.leadDays} days.</p></div>
+  <div class="panel" style="margin-top:18px"><h3>Reorder list</h3><div class="tw"><table>
+    <tr><th>Medicine</th><th>In stock</th><th>Forecast, ${m.horizonDays} days</th><th>Stock lasts</th><th>Advice</th><th>Suggested order</th><th></th></tr>
+    ${fc.items.map(i=>`<tr><td><b>${esc(i.name)}</b><br><span class="muted">${esc(i.cat)} · minimum ${i.min}</span></td><td>${i.qty}</td><td>${i.next14} units</td><td>${cover(i.coverDays)}</td>
+      <td><span class="tag ${ACT[i.action]}">${i.action}</span></td><td>${i.order?i.order+' units':'–'}</td>
+      <td>${i.order?`<button class="btn ghost sm" onclick="restock(${i.id},${i.order})">Receive ${i.order}</button>`:''}</td></tr>`).join('')}</table></div>
+    <p class="muted">“Receive” records a delivery of the suggested amount: stock goes up and the advice updates.</p></div>
+  <div class="panel" style="margin-top:18px"><h3>Sales history and forecast</h3>
+    <label for="fc-sel" class="muted">Medicine</label><select id="fc-sel" onchange="fcSel=+this.value;$('#tab').innerHTML=Forecast()" style="max-width:320px;margin-bottom:8px">${fc.items.map(i=>`<option value="${i.id}" ${i.id===sel.id?'selected':''}>${esc(i.name)}</option>`).join('')}</select>
+    ${barsSvg(vals,labels,{future:2,h:180,fmt:v=>(Math.round(v*10)/10)+' units',label:'Weekly units sold and forecast for '+sel.name})}
+    <div class="legend"><span><i style="background:#1257d6"></i>Units sold per week</span><span><i style="background:#9db9ee"></i>Forecast per week (about ${sel.perDay} per day)</span></div></div>`}
+async function restock(id,amt=20){try{await api('meds/'+id+'/restock',{method:'POST',body:{amount:amt}});await loadMeds();renderStaff();toast('Delivery recorded: +'+amt+' units.')}catch(e){toast(e.message)}}
 function Inventory(){
   const rows=meds.filter(m=>m.name.toLowerCase().includes(invQ)).map(m=>{const[s,c]=status(m),d=days(m.exp);return`<tr><td><b>${esc(m.name)}</b><br><span class="muted">${esc(m.cat)}${m.rx?' · Rx':''}</span></td><td>${fmt(m.price)}</td><td>${m.qty}</td><td><span class="tag ${c}">${s}</span></td><td>${m.exp}${d<=90?` <span class="tag ${d<=0?'t-bad':'t-warn'}">${d<=0?'expired':d+'d'}</span>`:''}</td><td style="white-space:nowrap"><button class="btn ghost sm" onclick="openMed(${m.id})">Edit</button> ${user.role==='Manager'?`<button class="btn ghost sm" onclick="delMed(${m.id})">Delete</button>`:''}</td></tr>`}).join('');
   return`<div class="tool"><input id="sq" type="search" placeholder="Search medicines" value="${esc(invQ)}" oninput="invQ=this.value.toLowerCase();renderStaff();const e=$('#sq');e.focus();e.setSelectionRange(99,99)" aria-label="Search inventory"><button class="btn" onclick="openMed()">Add medicine</button></div>
@@ -719,6 +797,7 @@ function Reports(){
     }catch(e){}
   }
   setInterval(loadMeds,10000);
+  setInterval(()=>{if(!user)return;if(tab==='Dashboard'&&user.role==='Manager')loadDash();else if(tab==='AI Forecast')loadForecast()},10000);
 })();
 </script>
 </body>
