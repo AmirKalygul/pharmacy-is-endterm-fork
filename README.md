@@ -1,139 +1,86 @@
-# pharmacy-is-endterm
-Endterm group project: IS for a pharmacy
+# MedLife Pharmacy: Pharmacy Management Information System (PMIS)
 
-## 1. Project Overview
+Endterm group project for **Business Fundamentals for Information Systems** (4 members).
+A pharmacy website prototype with its own local SQLite database. Nothing is stored online.
 
-The Pharmacy Management Information System (PMIS) is a student project developed as part of the Business Fundamentals for Information Systems course.
-
-The project aims to improve pharmacy operations by providing a centralized system for managing medicine inventory, processing sales, monitoring expiration dates, and analyzing business performance.
-
-## 2. Business Problem
-
-Pharmacies may face several operational challenges, including:
+## 1. Business Problem
 
 - Difficulty tracking medicine inventory.
 - Shortages of popular medicines.
 - Risk of medicines expiring before being sold.
 - Time-consuming manual sales and inventory management.
-- Lack of data for making informed business decisions.
+- Lack of data for informed business decisions.
 
-Our system aims to address these challenges through digital inventory management, automated stock updates, and business analytics.
+## 2. Features
 
-## 3. Project Objectives
+- **Medicine management:** add, update, view and delete medicines.
+- **Sales:** register purchases; stock is reduced automatically in one all-or-nothing transaction.
+- **Inventory alerts:** low stock and approaching expiry dates.
+- **Reports:** daily sales (managers see all days, pharmacists see today).
+- **Planned:** BI dashboard and AI demand forecasting.
 
-- Improve inventory management.
-- Simplify sales processing.
-- Monitor medicine expiration dates.
-- Identify medicines with low stock levels.
-- Support business decisions through data analysis.
-- Explore AI-based medicine demand forecasting.
+## 3. How to Run
 
-## 4. Main Features
+### Option A: no installation (recommended)
+Double-click **`MedLife.html`**. It opens in your browser (Chrome, Edge, Firefox or Safari) and works right away: no Node.js, no server, no internet needed.
 
-The planned system includes the following features:
+- Your data (stock, sales, pickup lists) is saved inside that browser on that computer.
+- It is not shared between computers or between different browsers. Clearing the browser's site data resets it to the starting data.
+- To reset manually: open the browser console on the page and run `localStorage.removeItem('medlife_db_v1')`, then reload.
+- Staff page: add `#staff` to the address, or click "Log in" on the page.
 
-- **Medicine Management:** Add, update, view, and manage medicine information.
-- **Sales Management:** Register customer purchases and automatically update inventory.
-- **Inventory Alerts:** Identify medicines with low stock levels and approaching expiration dates.
-- **BI Dashboard:** Display key business performance indicators and sales analytics.
-- **AI Demand Forecasting:** Predict future medicine demand based on historical sales data.
+### Option B: with the Node.js server and SQLite database
+Needs Node.js **22.13 or newer** (https://nodejs.org). Data is then stored in `data/medlife.db`, shared by everyone who uses that server.
 
-## 5. Technologies Used
+- **Windows:** double-click `start.bat`
+- **Mac:** double-click `start.command` (or `sh start.sh`)
+- **Linux:** `sh start.sh`
+- **Any system:** `node server.js` or `npm start`
 
-| Technology | Purpose |
+Then open http://localhost:3000. If a `runtime/` folder with a bundled Node.js exists, the start files use it; otherwise they use the Node.js installed on your computer.
+
+Troubleshooting (Option B):
+- "Node.js is not installed" / "needs Node.js 22.13 or newer": install or update Node.js (`node -v` shows your version), or just use Option A.
+- "Port 3000 is already in use": use another port, e.g. `PORT=3001 node server.js`.
+
+## 4. Logins
+
+| Email | Role |
 |---|---|
-| Python | Main programming language |
-| Streamlit | Web application interface |
-| PostgreSQL | Database management |
-| Pandas | Data processing and analysis |
-| Plotly | Data visualization |
-| Scikit-learn | Machine learning and demand forecasting |
-| Git & GitHub | Version control and teamwork |
+| manager@kbtu.kz | Manager |
+| staff1@kbtu.kz to staff4@kbtu.kz | Pharmacist |
 
+Password for all five: `medlife12345`
 
-## 6. Database
+Managers also see Reports and can delete medicines. Pharmacists can sell, edit stock and record deliveries.
 
-The system uses a relational database with the following main tables:
+## 5. Database (Option B): `data/medlife.db`
 
-- Medicines
-- Suppliers
-- Customers
-- Employees
-- Sales
-- Sale_Items
+- `accounts`: email, role, salted password hash
+- `meds`: medicines and current stock
+- `carts`: each user's pickup list
+- `sales` and `sale_lines`: completed sales, used for reports
 
-The database stores medicine information, supplier details, customer records, employee information, and sales transactions.
+To reset to the starting data, stop the server and delete `data/medlife.db`; a fresh one is created on the next start.
 
-## 7. How to Run the Project
+## 6. Useful commands
 
-### Prerequisites
+- Change a password: `node server.js setpw manager@kbtu.kz NewPassword123`
+- Other port: `PORT=3001`. Allow other devices: `HOST=0.0.0.0` (plain HTTP, trusted networks only).
 
-- Python 3.10 or higher
-- PostgreSQL
-- Git
+## 7. Files
 
-### Installation
+- `MedLife.html`: standalone version, everything in one file (Option A)
+- `server.js`: server, API and database logic (Option B)
+- `public/index.html`: the website used by the server
+- `data/medlife.db`: the database
+- `docs/`, `diagrams/`: system design, BPMN, ERD and architecture diagrams
 
-1. Clone the repository:
-
-```bash
-git clone https://github.com/ayaulvm/pharmacy-is-endterm
-```
-
-2. Navigate to the project directory:
-
-```bash
-cd pharmacy-system
-```
-
-3. Create and activate a virtual environment:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-4. Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-5. Configure the database connection using your local environment variables.
-
-6. Run the application:
-
-```bash
-streamlit run backend/app.py
-```
-
-*Note: The database must be configured and initialized before starting the application.*
-
-## 8. Team Members
+## 8. Team
 
 | Team Member | Responsibility |
 |---|---|
-| Kalygul Amir| Business Analysis and Requirements |
-| Gizatulina Ayaulym| System Design and Diagrams |
+| Kalygul Amir | Business Analysis and Requirements |
+| Gizatulina Ayaulym | System Design and Diagrams |
 | Member 3 | Application Development and Database |
 | Member 4 | BI Dashboard and AI Component |
-
-## 9. Project Deliverables
-
-- Business analysis and requirements.
-- BPMN process diagrams.
-- Entity Relationship Diagram (ERD).
-- System Architecture Diagram.
-- Working application prototype.
-- Dataset and SQL queries.
-- BI Dashboard.
-- AI Proof of Concept.
-- Final project report and presentation.
-
-## 10. Course Information
-
-**Course:** Business Fundamentals for Information Systems
-
-**Project:** Endterm Group Project
-
-**Project Type:** Group Project (4 Members)
