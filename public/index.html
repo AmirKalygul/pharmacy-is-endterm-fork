@@ -237,9 +237,10 @@ async function api(path,opt={}){
   if(!r.ok){if(r.status===401&&path!=='login'&&token){endSession();toast('Your session ended. Log in again.')}const e=new Error((d&&d.error)||'Request failed.');e.status=r.status;throw e}
   return d}
 async function loadMeds(){
-  try{const d=await api('meds');const changed=JSON.stringify(d)!==JSON.stringify(meds);meds=d;setStatus('Connected to the local database.');
+  try{const d=await api('meds');const changed=JSON.stringify(d)!==JSON.stringify(meds);meds=d;
+    try{const st=await api('status');setStatus(st.online?'Connected to the ONLINE database.':'Using the LOCAL file database (no .env found, so nothing is saved online).')}catch(e){setStatus('Connected.')}
     if(changed){renderShop();if(user&&!dlg.open&&tab!=='New sale'&&!/INPUT|SELECT/.test(document.activeElement.tagName))renderStaff()}}
-  catch(e){setStatus('Cannot reach the local server. Start it again with start.bat or start.sh.')}}
+  catch(e){setStatus('Cannot reach the server. Start it again with start.bat or start.sh.')}}
 async function loadDaily(){try{daily=await api('sales/daily')}catch(e){daily=[]}}
 
 
@@ -654,7 +655,7 @@ async function signIn(ev){ev.preventDefault();
   try{const r=await api('login',{method:'POST',body:{email:$('#em').value.trim(),password:$('#pw').value}});
     token=r.token;try{sessionStorage.setItem('ml_token',token)}catch(e){}
     err.classList.add('hide');$('#pw').value='';await startSession(r.user,true)}
-  catch(e){fail(e.status===401||e.status===429?e.message:'Cannot reach the local server. Start it again with start.bat or start.sh.')}}
+  catch(e){fail(e.status===401||e.status===429?e.message:'Cannot reach the server. Start it again with start.bat or start.sh.')}}
 async function startSession(u,fresh){
   user=u;$('#login').classList.add('hide');$('#portal').classList.remove('hide');$('#n-staff').textContent='My account';tab='Dashboard';
   try{const c=await api('cart');const saved={...c.items};Object.keys(cart).forEach(k=>saved[k]=(saved[k]||0)+cart[k]);cart=saved;saveCart()}catch(e){}

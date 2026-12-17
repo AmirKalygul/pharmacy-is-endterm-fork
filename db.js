@@ -102,11 +102,13 @@ async function copyLocal() {
   if (!local.prepare("SELECT 1 FROM sqlite_master WHERE name = 'accounts'").get()) return false;
   if (!local.prepare('SELECT 1 FROM accounts LIMIT 1').get()) return false;
   await tx(async () => {
-    for (const t of ['accounts', 'meds', 'carts', 'sales', 'sale_lines'])
+    for (const t of ['accounts', 'meds', 'customer_profiles', 'sales', 'sale_lines', 'orders', 'carts', 'meta']) {
+      if (!local.prepare('SELECT 1 FROM sqlite_master WHERE name = ?').get(t)) continue;
       for (const row of local.prepare(`SELECT * FROM ${t}`).all()) {
         const cols = Object.keys(row);
         await run(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`, ...Object.values(row));
       }
+    }
   });
   return true;
 }

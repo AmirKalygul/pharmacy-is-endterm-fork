@@ -12,12 +12,11 @@ if (NMAJ < 22 || (NMAJ === 22 && NMIN < 13)) {
   console.log(`This app needs Node.js 22.13 or newer (you have ${process.versions.node}).\nUse the start.bat / start.sh files from the zip: they run the Node.js copy that is included in the runtime folder.`);
   process.exit(1);
 }
-const { DatabaseSync } = require('node:sqlite');
+const { all, get, run, exec: dbExec, tx, copyLocal, online: dbOnline, where: dbWhere } = require('./db'); // local file OR online Turso database, decided by .env
 
 const PORT = +process.env.PORT || 3000;
 const HOST = process.env.HOST || '127.0.0.1'; // local PC only. Set HOST=0.0.0.0 to share on your network.
 const DATA = path.join(__dirname, 'data');
-const DBFILE = path.join(DATA, 'medlife.db');
 const PAGE = path.join(__dirname, 'public', 'index.html');
 const CATS = ['Pain relief', 'Cold & flu', 'Vitamins', 'Digestive', 'Medical equipment', 'Prescription'];
 const DEFAULT_PASSWORD = 'medlife12345';
@@ -31,10 +30,7 @@ const fail = (status, msg) => { throw { status, msg }; };
 const norm = e => String(e || '').trim().toLowerCase();
 
 /* ---------- SQLite database ---------- */
-fs.mkdirSync(DATA, { recursive: true });
-const db = new DatabaseSync(DBFILE);
-db.exec(`
-  PRAGMA foreign_keys = ON;
+const SCHEMA = `
   CREATE TABLE IF NOT EXISTS accounts (
     email TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, salt TEXT NOT NULL, hash TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS meds (
@@ -77,40 +73,32 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_orders_created
   ON orders(created_at);
-`);
+`;
 const q = {
   medCols: 'id, name, cat, price, qty, min_qty AS "min", exp, rx',
 };
 const toMed = r => r && { ...r, rx: !!r.rx };
-const all = (sql, ...p) => db.prepare(sql).all(...p);
-const get = (sql, ...p) => db.prepare(sql).get(...p);
-const run = (sql, ...p) => db.prepare(sql).run(...p);
-function tx(fn) { // all-or-nothing group of changes
-  db.exec('BEGIN IMMEDIATE');
-  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { try { db.exec('ROLLBACK'); } catch (x) {} throw e; }
-}
-const getMed = id => toMed(get(`SELECT ${q.medCols} FROM meds WHERE id = ?`, id));
+const getMed = async id => toMed(await get(`SELECT ${q.medCols} FROM meds WHERE id = ?`, id));
 const insAccount = a => run('INSERT INTO accounts (email, name, role, salt, hash) VALUES (?,?,?,?,?)', a.email, a.name, a.role, a.salt, a.hash);
-const insMed = m => Number(run('INSERT INTO meds (name, cat, price, qty, min_qty, exp, rx) VALUES (?,?,?,?,?,?,?)', m.name, m.cat, m.price, m.qty, m.min, m.exp, m.rx ? 1 : 0).lastInsertRowid);
+const insMed = async m => Number((await run('INSERT INTO meds (name, cat, price, qty, min_qty, exp, rx) VALUES (?,?,?,?,?,?,?)', m.name, m.cat, m.price, m.qty, m.min, m.exp, m.rx ? 1 : 0)).lastInsertRowid);
 
-function seed() {
+async function seed() {
   const M = [['Paracetamol 500 mg', 0, 320, 140, 30, 400, 0], ['Ibuprofen 200 mg', 0, 540, 12, 30, 200, 0], ['Citramon tablets', 0, 280, 60, 20, 300, 0],
     ['Strepsils lozenges', 1, 1450, 45, 15, 500, 0], ['Nasal spray Otrivin', 1, 1890, 8, 10, 45, 0], ['Ascorbic acid 1000 mg', 2, 2300, 70, 20, 600, 0],
     ['Vitamin D3 2000 IU', 2, 3200, 6, 15, 700, 0], ['Omega-3 capsules', 2, 5400, 28, 10, 60, 0], ['Activated charcoal', 3, 250, 90, 25, 800, 0],
     ['Probiotic Linex', 3, 3900, 20, 10, 25, 0], ['Digital thermometer', 4, 4200, 18, 5, 900, 0], ['Blood pressure monitor', 4, 21500, 4, 5, 1500, 0],
     ['Amoxicillin 500 mg', 5, 1850, 35, 15, 350, 1], ['Omeprazole 20 mg', 5, 1200, 22, 15, 15, 1]];
-  tx(() => {
-    [['manager@kbtu.kz', 'Manager', 'Manager'], ['staff1@kbtu.kz', 'Aigerim', 'Pharmacist'], ['staff2@kbtu.kz', 'Daniyar', 'Pharmacist'],
-     ['staff3@kbtu.kz', 'Madina', 'Pharmacist'], ['staff4@kbtu.kz', 'Timur', 'Pharmacist']]
-      .forEach(([e, n, r]) => insAccount(newAccount(e, n, r, DEFAULT_PASSWORD)));
-    M.forEach(a => insMed({ name: a[0], cat: CATS[a[1]], price: a[2], qty: a[3], min: a[4], exp: dayOff(a[5]), rx: !!a[6] }));
+  await tx(async () => {
+    for (const [e, n, r] of [['manager@kbtu.kz', 'Manager', 'Manager'], ['staff1@kbtu.kz', 'Aigerim', 'Pharmacist'], ['staff2@kbtu.kz', 'Daniyar', 'Pharmacist'],
+     ['staff3@kbtu.kz', 'Madina', 'Pharmacist'], ['staff4@kbtu.kz', 'Timur', 'Pharmacist']])
+      await insAccount(newAccount(e, n, r, DEFAULT_PASSWORD));
+    for (const a of M) await insMed({ name: a[0], cat: CATS[a[1]], price: a[2], qty: a[3], min: a[4], exp: dayOff(a[5]), rx: !!a[6] });
     for (let i = 29; i >= 1; i--) {
       const date = dayOff(-i), dow = new Date(date + 'T00:00:00').getDay();
-      run('INSERT INTO sales (no, date, total, by_user) VALUES (?,?,?,?)', 1000 + (30 - i), date, 180000 + ((i * 7919) % 9) * 21000 + (dow % 6 === 0 ? -40000 : 0), 'history');
+      await run('INSERT INTO sales (no, date, total, by_user) VALUES (?,?,?,?)', 1000 + (30 - i), date, 180000 + ((i * 7919) % 9) * 21000 + (dow % 6 === 0 ? -40000 : 0), 'history');
     }
   });
 }
-if (!get('SELECT 1 FROM accounts LIMIT 1')) { seed(); console.log('Created a new database: ' + DBFILE); }
 
 /* ---------- sales history for the dashboard and the AI forecast ----------
    On the first start the file medlife_pharmacy_powerbi.csv (240 orders, 64 customers) is loaded into the
@@ -118,7 +106,6 @@ if (!get('SELECT 1 FROM accounts LIMIT 1')) { seed(); console.log('Created a new
    so that the history ends yesterday, which keeps "last 30 days" and the forecast meaningful on any day.
    It runs once (flag in table meta). The old random daily totals (by_user = 'history') are removed,
    because they have no items and would not match the real history. */
-db.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
 const HISTORY_CSV = path.join(__dirname, 'medlife_pharmacy_powerbi.csv');
 const STAFF_BY_NAME = { Aigerim: 'staff1@kbtu.kz', Daniyar: 'staff2@kbtu.kz', Madina: 'staff3@kbtu.kz', Timur: 'staff4@kbtu.kz' };
 const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 864e5);
@@ -138,62 +125,61 @@ function parseCsv(text) {
   const head = rows.shift().map(h => h.replace(/^﻿/, ''));
   return rows.map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
 }
-function importHistory() {
-  if (get("SELECT 1 FROM meta WHERE k = 'history_v1'") || !fs.existsSync(HISTORY_CSV)) return;
+async function importHistory() {
+  if (await get("SELECT 1 FROM meta WHERE k = 'history_v1'") || !fs.existsSync(HISTORY_CSV)) return;
   const rows = parseCsv(fs.readFileSync(HISTORY_CSV, 'utf8'));
   if (!rows.length) return;
   const shift = dayDiff(rows.reduce((m, r) => r.order_date > m ? r.order_date : m, ''), dayOff(-1));
-  const medId = Object.fromEntries(all('SELECT id, name FROM meds').map(m => [m.name, m.id]));
+  const medId = Object.fromEntries((await all('SELECT id, name FROM meds')).map(m => [m.name, m.id]));
   const bySale = new Map();
   for (const r of rows) { if (!bySale.has(r.sale_id)) bySale.set(r.sale_id, []); bySale.get(r.sale_id).push(r); }
   const pwdHash = newAccount('x', 'x', 'Customer', crypto.randomBytes(16).toString('hex')); // nobody knows this password
-  tx(() => {
-    run("DELETE FROM sales WHERE by_user = 'history'");
-    const base = get('SELECT MAX(COALESCE(MAX(no), 0), 1040) AS n FROM sales').n;
+  await tx(async () => {
+    await run("DELETE FROM sales WHERE by_user = 'history'");
+    const base = (await get('SELECT MAX(COALESCE(MAX(no), 0), 1040) AS n FROM sales')).n;
     const done = {}; let nSales = 0;
     for (const [saleId, lines] of [...bySale].sort((a, b) => a[0] - b[0])) {
       const f = lines[0], online = f.sales_channel === 'Online';
       const email = 'customer' + f.customer_id + '@example.kz';
-      if (online && !get('SELECT 1 FROM accounts WHERE email = ?', email)) {
-        insAccount({ email, name: f.customer_name, role: 'Customer', salt: pwdHash.salt, hash: pwdHash.hash });
-        run('INSERT INTO customer_profiles (email) VALUES (?)', email);
+      if (online && !(await get('SELECT 1 FROM accounts WHERE email = ?', email))) {
+        await insAccount({ email, name: f.customer_name, role: 'Customer', salt: pwdHash.salt, hash: pwdHash.hash });
+        await run('INSERT INTO customer_profiles (email) VALUES (?)', email);
       }
       const items = lines.filter(l => medId[l.medicine_name]);
       if (!items.length) continue;
       const total = items.reduce((s, l) => s + Number(l.line_revenue), 0);
       const no = base + Number(saleId), date = addDays(f.order_date, shift);
-      run('INSERT INTO sales (no, date, total, by_user) VALUES (?,?,?,?)', no, date, total, online ? email : (STAFF_BY_NAME[f.employee_name] || 'staff1@kbtu.kz'));
-      items.forEach(l => run('INSERT INTO sale_lines (sale_no, med_id, name, price, qty) VALUES (?,?,?,?,?)', no, medId[l.medicine_name], l.medicine_name, Number(l.unit_price), Number(l.quantity)));
+      await run('INSERT INTO sales (no, date, total, by_user) VALUES (?,?,?,?)', no, date, total, online ? email : (STAFF_BY_NAME[f.employee_name] || 'staff1@kbtu.kz'));
+      for (const l of items) await run('INSERT INTO sale_lines (sale_no, med_id, name, price, qty) VALUES (?,?,?,?,?)', no, medId[l.medicine_name], l.medicine_name, Number(l.unit_price), Number(l.quantity));
       if (online) {
         const at = addDays(f.order_datetime.slice(0, 10), shift) + ' ' + f.order_datetime.slice(11, 19);
-        run(`INSERT INTO orders (customer_email, sale_no, status, payment_status, subtotal, total, created_at, updated_at)
+        await run(`INSERT INTO orders (customer_email, sale_no, status, payment_status, subtotal, total, created_at, updated_at)
              VALUES (?, ?, 'Completed', 'Test payment completed', ?, ?, ?, ?)`, email, no, total, total, at, at);
         done[email] = (done[email] || 0) + 1;
       }
       nSales++;
     }
-    for (const [email, n] of Object.entries(done)) { const [g, d] = groupFor(n); run('UPDATE customer_profiles SET group_name = ?, discount_percent = ? WHERE email = ?', g, d, email); }
-    run("INSERT INTO meta (k, v) VALUES ('history_v1', ?)", new Date().toISOString());
+    for (const [email, n] of Object.entries(done)) { const [g, d] = groupFor(n); await run('UPDATE customer_profiles SET group_name = ?, discount_percent = ? WHERE email = ?', g, d, email); }
+    await run("INSERT INTO meta (k, v) VALUES ('history_v1', ?)", new Date().toISOString());
     console.log(`Loaded sales history: ${nSales} sales, ${Object.keys(done).length} online customers (dates shifted by ${shift} days).`);
   });
 }
-importHistory();
 
 /* ---------- command line: node server.js setpw <email> <new password> ---------- */
-if (process.argv[2] === 'setpw') {
-  const a = get('SELECT * FROM accounts WHERE email = ?', norm(process.argv[3]));
+async function setPassword() {
+  const a = await get('SELECT * FROM accounts WHERE email = ?', norm(process.argv[3]));
   if (!a || !process.argv[4]) { console.log('Usage: node server.js setpw <email> <new password>'); process.exit(1); }
   const n = newAccount(a.email, a.name, a.role, process.argv[4]);
-  run('UPDATE accounts SET salt = ?, hash = ? WHERE email = ?', n.salt, n.hash, a.email);
+  await run('UPDATE accounts SET salt = ?, hash = ? WHERE email = ?', n.salt, n.hash, a.email);
   console.log('Password updated for ' + a.email); process.exit(0);
 }
 
 /* ---------- sessions and login protection ---------- */
 const sessions = new Map(), tries = new Map(), SESSION_MS = 8 * 3600e3;
-function auth(req, need) {
+async function auth(req, need) {
   const t = (req.headers.authorization || '').replace(/^Bearer /, ''), s = sessions.get(t);
   if (!s || s.exp < Date.now()) fail(401, 'Your session has expired. Log in again.');
-  const u = get('SELECT * FROM accounts WHERE email = ?', s.email);
+  const u = await get('SELECT * FROM accounts WHERE email = ?', s.email);
   if (!u) fail(401, 'Account not found.');
   if (need === 'staff' && !['Manager', 'Pharmacist'].includes(u.role)) fail(403, 'Staff access only.');
   if (need === 'Manager' && u.role !== 'Manager') fail(403, 'Only managers can do this.');
@@ -218,9 +204,9 @@ function cleanMed(o) {
    From the forecast we get days of stock left and a reorder suggestion. The model is checked against
    the data it has not seen (rolling backtest) and compared with a naive "same as the last 2 weeks" guess. */
 const FC = { WEEKS: 26, ALPHA: 0.1, LEAD_DAYS: 7, HORIZON_DAYS: 14 };
-function weeklyUnits() {
+async function weeklyUnits() {
   const start = dayOff(-(FC.WEEKS * 7 - 1)), out = {};
-  for (const r of all(`SELECT sl.med_id AS id, s.date AS date, SUM(sl.qty) AS n FROM sale_lines sl JOIN sales s ON s.no = sl.sale_no
+  for (const r of await all(`SELECT sl.med_id AS id, s.date AS date, SUM(sl.qty) AS n FROM sale_lines sl JOIN sales s ON s.no = sl.sale_no
                        WHERE sl.med_id IS NOT NULL AND s.date >= ? GROUP BY sl.med_id, s.date`, start)) {
     const w = Math.floor(dayDiff(start, r.date) / 7);
     if (w >= 0 && w < FC.WEEKS) (out[r.id] = out[r.id] || Array(FC.WEEKS).fill(0))[w] += r.n;
@@ -247,9 +233,9 @@ function backtest(history) { // train on the first k weeks, predict the next 2 w
   const r = x => actual ? Math.round(x / actual * 100) : null;
   return { itemError: r(err), naiveItemError: r(errNaive), totalError: r(errTotal), cases, weeks: 2 }; // errors in % (WAPE)
 }
-function forecast() {
-  const hist = weeklyUnits(), items = [];
-  for (const m of all(`SELECT ${q.medCols} FROM meds ORDER BY id`).map(toMed)) {
+async function forecast() {
+  const hist = await weeklyUnits(), items = [];
+  for (const m of (await all(`SELECT ${q.medCols} FROM meds ORDER BY id`)).map(toMed)) {
     const h = hist[m.id] || Array(FC.WEEKS).fill(0), perWeek = smooth(h), perDay = perWeek / 7;
     const cover = perDay > 0 ? m.qty / perDay : null;
     const action = m.qty <= m.min || (cover !== null && cover <= FC.LEAD_DAYS) ? 'Reorder now' : cover !== null && cover <= 14 ? 'Reorder soon' : 'OK';
@@ -264,21 +250,21 @@ function forecast() {
 }
 
 /* ---------- BI: manager dashboard (all numbers come from the live database) ---------- */
-function dashboard() {
-  const revenue = (a, b) => get('SELECT COALESCE(SUM(total), 0) AS v FROM sales WHERE date BETWEEN ? AND ?', a, b).v;
-  const rev30 = revenue(dayOff(-29), dayOff(0)), revPrev = revenue(dayOff(-59), dayOff(-30));
-  const fc = forecast(), now = fc.items.filter(i => i.action === 'Reorder now').length, soon = fc.items.filter(i => i.action === 'Reorder soon').length;
-  const risky = all(`SELECT ${q.medCols} FROM meds WHERE exp <= ? ORDER BY exp`, dayOff(90)).map(toMed);
-  const open = all(`SELECT status, COUNT(*) AS n FROM orders WHERE status NOT IN ('Completed', 'Delivered') GROUP BY status`);
-  const byDay = Object.fromEntries(all('SELECT date, SUM(total) AS total FROM sales WHERE date >= ? GROUP BY date', dayOff(-29)).map(r => [r.date, r.total]));
-  const online30 = get(`SELECT COALESCE(SUM(total), 0) AS v FROM sales WHERE date >= ? AND by_user IN (SELECT email FROM accounts WHERE role = 'Customer')`, dayOff(-29)).v;
+async function dashboard() {
+  const revenue = async (a, b) => (await get('SELECT COALESCE(SUM(total), 0) AS v FROM sales WHERE date BETWEEN ? AND ?', a, b)).v;
+  const rev30 = await revenue(dayOff(-29), dayOff(0)), revPrev = await revenue(dayOff(-59), dayOff(-30));
+  const fc = await forecast(), now = fc.items.filter(i => i.action === 'Reorder now').length, soon = fc.items.filter(i => i.action === 'Reorder soon').length;
+  const risky = (await all(`SELECT ${q.medCols} FROM meds WHERE exp <= ? ORDER BY exp`, dayOff(90))).map(toMed);
+  const open = await all(`SELECT status, COUNT(*) AS n FROM orders WHERE status NOT IN ('Completed', 'Delivered') GROUP BY status`);
+  const byDay = Object.fromEntries((await all('SELECT date, SUM(total) AS total FROM sales WHERE date >= ? GROUP BY date', dayOff(-29))).map(r => [r.date, r.total]));
+  const online30 = (await get(`SELECT COALESCE(SUM(total), 0) AS v FROM sales WHERE date >= ? AND by_user IN (SELECT email FROM accounts WHERE role = 'Customer')`, dayOff(-29))).v;
   return {
     revenue: { last30: rev30, prev30: revPrev, changePct: revPrev ? Math.round((rev30 - revPrev) / revPrev * 100) : null, onlineShare: rev30 ? Math.round(online30 / rev30 * 100) : 0 },
     reorder: { now, soon, names: fc.items.filter(i => i.action === 'Reorder now').slice(0, 4).map(i => i.name) },
     expiring: { count: risky.length, value: Math.round(sum(risky.map(m => m.price * m.qty))), expired: risky.filter(m => m.exp <= dayOff(0)).length, names: risky.slice(0, 3).map(m => m.name) },
     openOrders: { count: sum(open.map(o => o.n)), byStatus: open },
     daily: Array.from({ length: 30 }, (_, i) => { const d = dayOff(i - 29); return { date: d, total: byDay[d] || 0 }; }),
-    top: all(`SELECT sl.name, SUM(sl.qty) AS units, SUM(sl.qty * sl.price) AS revenue FROM sale_lines sl JOIN sales s ON s.no = sl.sale_no
+    top: await all(`SELECT sl.name, SUM(sl.qty) AS units, SUM(sl.qty * sl.price) AS revenue FROM sale_lines sl JOIN sales s ON s.no = sl.sale_no
               WHERE s.date >= ? GROUP BY sl.name ORDER BY revenue DESC LIMIT 5`, dayOff(-29)),
     asOf: new Date().toISOString()
   };
@@ -305,16 +291,16 @@ async function api(req, parts, b) {
         fail(400, 'Password must contain at least 8 characters.');
       }
 
-      if (get('SELECT 1 FROM accounts WHERE email = ?', email)) {
+      if (await get('SELECT 1 FROM accounts WHERE email = ?', email)) {
         fail(409, 'An account with this email already exists.');
       }
 
       const account = newAccount(email, name, 'Customer', password);
 
-      tx(() => {
-        insAccount(account);
+      await tx(async () => {
+        await insAccount(account);
 
-        run(
+        await run(
           `INSERT INTO customer_profiles
            (email, group_name, discount_percent)
            VALUES (?, 'New', 0)`,
@@ -337,7 +323,7 @@ async function api(req, parts, b) {
   if (r === 'login' && m === 'POST') {
     const email = norm(b.email), t = tries.get(email) || { n: 0, until: 0 };
     if (t.until > Date.now()) fail(429, 'Too many attempts. Wait a minute and try again.');
-    const a = get('SELECT * FROM accounts WHERE email = ?', email);
+    const a = await get('SELECT * FROM accounts WHERE email = ?', email);
     let ok = false;
     if (a && typeof b.password === 'string') {
       const h = Buffer.from(hashPw(b.password, a.salt), 'hex'), s = Buffer.from(a.hash, 'hex');
@@ -349,39 +335,40 @@ async function api(req, parts, b) {
     sessions.set(token, { email, exp: Date.now() + SESSION_MS });
     return { token, user: pub(a) };
   }
+  if (r === 'status' && m === 'GET') return { online: dbOnline, where: dbOnline ? 'online' : 'local file' };
   if (r === 'logout' && m === 'POST') { sessions.delete((req.headers.authorization || '').replace(/^Bearer /, '')); return { ok: true }; }
-  if (r === 'me' && m === 'GET') return { user: pub(auth(req)) };
+  if (r === 'me' && m === 'GET') return { user: pub(await auth(req)) };
 
-  if (r === 'dashboard' && m === 'GET') { auth(req, 'Manager'); return dashboard(); }
-  if (r === 'forecast' && m === 'GET') { auth(req, 'staff'); return forecast(); }
+  if (r === 'dashboard' && m === 'GET') { await auth(req, 'Manager'); return await dashboard(); }
+  if (r === 'forecast' && m === 'GET') { await auth(req, 'staff'); return await forecast(); }
 
   if (r === 'meds') {
-    if (m === 'GET' && parts.length === 1) return all(`SELECT ${q.medCols} FROM meds ORDER BY id`).map(toMed);
-    if (m === 'POST' && parts.length === 1) { auth(req, 'staff'); return getMed(insMed(cleanMed(b))); }
-    const med = parts.length >= 2 ? getMed(+parts[1]) : null;
+    if (m === 'GET' && parts.length === 1) return (await all(`SELECT ${q.medCols} FROM meds ORDER BY id`)).map(toMed);
+    if (m === 'POST' && parts.length === 1) { await auth(req, 'staff'); return await getMed(await insMed(cleanMed(b))); }
+    const med = parts.length >= 2 ? await getMed(+parts[1]) : null;
     if (parts.length >= 2 && !med) fail(404, 'Medicine not found.');
     if (m === 'PUT' && parts.length === 2) {
-      auth(req, 'staff'); const o = cleanMed(b);
-      run('UPDATE meds SET name=?, cat=?, price=?, qty=?, min_qty=?, exp=?, rx=? WHERE id=?', o.name, o.cat, o.price, o.qty, o.min, o.exp, o.rx ? 1 : 0, med.id);
-      return getMed(med.id);
+      await auth(req, 'staff'); const o = cleanMed(b);
+      await run('UPDATE meds SET name=?, cat=?, price=?, qty=?, min_qty=?, exp=?, rx=? WHERE id=?', o.name, o.cat, o.price, o.qty, o.min, o.exp, o.rx ? 1 : 0, med.id);
+      return await getMed(med.id);
     }
-    if (m === 'DELETE' && parts.length === 2) { auth(req, 'Manager'); run('DELETE FROM meds WHERE id = ?', med.id); return { ok: true }; }
+    if (m === 'DELETE' && parts.length === 2) { await auth(req, 'Manager'); await run('DELETE FROM meds WHERE id = ?', med.id); return { ok: true }; }
     if (m === 'POST' && parts[2] === 'restock') {
-      auth(req, 'staff'); const n = Number(b.amount);
+      await auth(req, 'staff'); const n = Number(b.amount);
       if (!Number.isInteger(n) || n < 1 || n > 10000) fail(400, 'Enter a delivery amount between 1 and 10000.');
-      run('UPDATE meds SET qty = qty + ? WHERE id = ?', n, med.id); return getMed(med.id);
+      await run('UPDATE meds SET qty = qty + ? WHERE id = ?', n, med.id); return await getMed(med.id);
     }
   }
 
   if (r === 'sales') {
     if (m === 'GET' && parts[1] === 'daily') {
-      const u = auth(req, 'staff');
+      const u = await auth(req, 'staff');
       return u.role === 'Manager'
-        ? all('SELECT date, SUM(total) AS total FROM sales GROUP BY date ORDER BY date')
-        : all('SELECT date, SUM(total) AS total FROM sales WHERE date = ? GROUP BY date', dayOff(0));
+        ? await all('SELECT date, SUM(total) AS total FROM sales GROUP BY date ORDER BY date')
+        : await all('SELECT date, SUM(total) AS total FROM sales WHERE date = ? GROUP BY date', dayOff(0));
     }
     if (m === 'POST' && parts.length === 1) {
-      const u = auth(req, 'staff'), lines = Array.isArray(b.lines) ? b.lines : [];
+      const u = await auth(req, 'staff'), lines = Array.isArray(b.lines) ? b.lines : [];
       if (!lines.length || lines.length > 50) fail(400, 'Add at least one item to the sale.');
       const need = {};
       for (const l of lines) {
@@ -390,53 +377,53 @@ async function api(req, parts, b) {
         need[id] = (need[id] || 0) + n;
       }
       // One transaction: stock is checked and reduced, and the sale is recorded, or nothing changes.
-      return tx(() => {
+      return await tx(async () => {
         let total = 0; const rl = [];
         for (const id of Object.keys(need)) {
-          const med = getMed(+id);
+          const med = await getMed(+id);
           if (!med) fail(404, 'A medicine in this sale no longer exists.');
           if (med.exp <= dayOff(0)) fail(409, med.name + ' is expired and cannot be sold.');
-          if (run('UPDATE meds SET qty = qty - ? WHERE id = ? AND qty >= ?', need[id], med.id, need[id]).changes === 0)
+          if ((await run('UPDATE meds SET qty = qty - ? WHERE id = ? AND qty >= ?', need[id], med.id, need[id])).changes === 0)
             fail(409, 'Only ' + med.qty + ' units of ' + med.name + ' left.');
           total += med.price * need[id]; rl.push({ id: med.id, name: med.name, price: med.price, n: need[id] });
         }
-        const no = get('SELECT MAX(COALESCE(MAX(no), 0), 1040) + 1 AS n FROM sales').n, date = dayOff(0);
-        run('INSERT INTO sales (no, date, total, by_user) VALUES (?,?,?,?)', no, date, total, u.email);
-        rl.forEach(l => run('INSERT INTO sale_lines VALUES (?,?,?,?,?)', no, l.id, l.name, l.price, l.n));
+        const no = (await get('SELECT MAX(COALESCE(MAX(no), 0), 1040) + 1 AS n FROM sales')).n, date = dayOff(0);
+        await run('INSERT INTO sales (no, date, total, by_user) VALUES (?,?,?,?)', no, date, total, u.email);
+        for (const l of rl) await run('INSERT INTO sale_lines VALUES (?,?,?,?,?)', no, l.id, l.name, l.price, l.n);
         return { no, date, total, by: u.name, lines: rl };
       });
     }
   }
 
   if (r === 'cart') {
-    const u = auth(req), read = () => Object.fromEntries(all('SELECT med_id, qty FROM carts WHERE email = ?', u.email).map(x => [x.med_id, x.qty]));
-    if (m === 'GET') return { items: read() };
+    const u = await auth(req), read = async () => Object.fromEntries((await all('SELECT med_id, qty FROM carts WHERE email = ?', u.email)).map(x => [x.med_id, x.qty]));
+    if (m === 'GET') return { items: await read() };
     if (m === 'PUT') {
-      tx(() => {
-        run('DELETE FROM carts WHERE email = ?', u.email);
+      await tx(async () => {
+        await run('DELETE FROM carts WHERE email = ?', u.email);
         for (const [k, v] of Object.entries(b.items || {})) {
           const n = Math.floor(Number(v));
-          if (n >= 1 && get('SELECT 1 FROM meds WHERE id = ?', +k)) run('INSERT INTO carts VALUES (?,?,?)', u.email, +k, Math.min(n, 99));
+          if (n >= 1 && await get('SELECT 1 FROM meds WHERE id = ?', +k)) await run('INSERT INTO carts VALUES (?,?,?)', u.email, +k, Math.min(n, 99));
         }
       });
-      return { items: read() };
+      return { items: await read() };
     }
   }
     // CUSTOMER PROFILE AND AUTOMATIC CRM GROUPS
     if (r === 'customer' && m === 'GET') {
-      const u = auth(req);
+      const u = await auth(req);
 
       if (u.role !== 'Customer') {
         fail(403, 'Customer access only.');
       }
 
-      const completed = get(
+      const completed = (await get(
         `SELECT COUNT(*) AS n
          FROM orders
          WHERE customer_email = ?
          AND status = 'Completed'`,
         u.email
-      ).n;
+      )).n;
 
       let groupName = 'New';
       let discount = 0;
@@ -449,7 +436,7 @@ async function api(req, parts, b) {
         discount = 5;
       }
 
-      run(
+      await run(
         `UPDATE customer_profiles
          SET group_name = ?, discount_percent = ?
          WHERE email = ?`,
@@ -467,13 +454,13 @@ async function api(req, parts, b) {
 
     // CUSTOMER ORDER HISTORY
     if (r === 'orders' && parts[1] === 'my' && m === 'GET') {
-      const u = auth(req);
+      const u = await auth(req);
 
       if (u.role !== 'Customer') {
         fail(403, 'Customer access only.');
       }
 
-      const orders = all(
+      const orders = await all(
         `SELECT id, sale_no, status, payment_status,
                 group_name, discount_percent,
                 subtotal, total, created_at
@@ -483,26 +470,26 @@ async function api(req, parts, b) {
         u.email
       );
 
-      return orders.map(order => ({
+      return await Promise.all(orders.map(async order => ({
         ...order,
-        lines: all(
+        lines: await all(
           `SELECT name, price, qty
            FROM sale_lines
            WHERE sale_no = ?`,
           order.sale_no
         )
-      }));
+      })));
     }
 
     // ONLINE CHECKOUT — TEST PAYMENT
     if (r === 'orders' && parts.length === 1 && m === 'POST') {
-      const u = auth(req);
+      const u = await auth(req);
 
       if (u.role !== 'Customer') {
         fail(403, 'Only customers can place online orders.');
       }
 
-      const cartItems = all(
+      const cartItems = await all(
         `SELECT c.med_id, c.qty
          FROM carts c
          WHERE c.email = ?`,
@@ -513,8 +500,8 @@ async function api(req, parts, b) {
         fail(400, 'Your shopping cart is empty.');
       }
 
-      return tx(() => {
-        const profile = get(
+      return await tx(async () => {
+        const profile = await get(
           `SELECT group_name, discount_percent
            FROM customer_profiles
            WHERE email = ?`,
@@ -528,7 +515,7 @@ async function api(req, parts, b) {
         const lines = [];
 
         for (const item of cartItems) {
-          const med = getMed(item.med_id);
+          const med = await getMed(item.med_id);
 
           if (!med) {
             fail(404, 'A product in your cart no longer exists.');
@@ -566,7 +553,7 @@ async function api(req, parts, b) {
 
         // Reduce stock inside the same transaction.
         for (const line of lines) {
-          const result = run(
+          const result = await run(
             `UPDATE meds
              SET qty = qty - ?
              WHERE id = ? AND qty >= ?`,
@@ -578,22 +565,22 @@ async function api(req, parts, b) {
           }
         }
 
-        const no = get(
+        const no = (await get(
           'SELECT MAX(COALESCE(MAX(no), 0), 1040) + 1 AS n FROM sales'
-        ).n;
+        )).n;
 
         const date = dayOff(0);
 
         // Save the online order as a sale too.
         // This keeps the existing Dashboard and sales reports connected.
-        run(
+        await run(
           `INSERT INTO sales (no, date, total, by_user)
            VALUES (?, ?, ?, ?)`,
           no, date, total, u.email
         );
 
         for (const line of lines) {
-          run(
+          await run(
             `INSERT INTO sale_lines
              (sale_no, med_id, name, price, qty)
              VALUES (?, ?, ?, ?, ?)`,
@@ -601,7 +588,7 @@ async function api(req, parts, b) {
           );
         }
 
-        const orderResult = run(
+        const orderResult = await run(
           `INSERT INTO orders
            (customer_email, sale_no, status, payment_status,
             group_name, discount_percent, subtotal, total)
@@ -613,7 +600,7 @@ async function api(req, parts, b) {
         const orderId = Number(orderResult.lastInsertRowid);
 
         // Empty the customer's cart after successful checkout.
-        run('DELETE FROM carts WHERE email = ?', u.email);
+        await run('DELETE FROM carts WHERE email = ?', u.email);
 
         return {
           success: true,
@@ -632,9 +619,9 @@ async function api(req, parts, b) {
 
     // MANAGER: VIEW ALL CUSTOMERS
     if (r === 'crm' && parts[1] === 'customers' && m === 'GET') {
-      auth(req, 'Manager');
+      await auth(req, 'Manager');
 
-      return all(
+      return await all(
         `SELECT
            a.email,
            a.name,
@@ -654,9 +641,9 @@ async function api(req, parts, b) {
 
     // MANAGER: VIEW ALL ONLINE ORDERS
     if (r === 'crm' && parts[1] === 'orders' && m === 'GET') {
-      auth(req, 'Manager');
+      await auth(req, 'Manager');
 
-      return all(
+      return await all(
         `SELECT
            o.id,
            o.sale_no,
@@ -677,7 +664,7 @@ async function api(req, parts, b) {
 
     // MANAGER: UPDATE ORDER STATUS
     if (r === 'orders' && parts.length === 2 && m === 'PATCH') {
-      auth(req, 'Manager');
+      await auth(req, 'Manager');
 
       const id = Number(parts[1]);
       const status = String(b.status || '');
@@ -699,7 +686,7 @@ async function api(req, parts, b) {
         fail(400, 'Invalid order status.');
       }
 
-      const order = get(
+      const order = await get(
         'SELECT * FROM orders WHERE id = ?',
         id
       );
@@ -708,7 +695,7 @@ async function api(req, parts, b) {
         fail(404, 'Order not found.');
       }
 
-      run(
+      await run(
         `UPDATE orders
          SET status = ?, updated_at = CURRENT_TIMESTAMP
          WHERE id = ?`,
@@ -724,6 +711,19 @@ async function api(req, parts, b) {
   fail(404, 'Not found.');
 }
 
+
+/* ---------- start: prepare the database first, then open the web server ---------- */
+async function initDb() {
+  await dbExec(SCHEMA);
+  await dbExec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
+  if (!(await get('SELECT 1 FROM accounts LIMIT 1'))) {
+    // Empty database. If it is the online one, upload the local file once so nothing is lost; otherwise create sample data.
+    if (dbOnline && await copyLocal()) console.log('Copied the local data/medlife.db into the online database.');
+    else { await seed(); console.log('Created a new database: ' + dbWhere); }
+  }
+  await importHistory();
+}
+
 /* ---------- HTTP server ---------- */
 function readBody(req) {
   return new Promise((res, rej) => {
@@ -736,7 +736,7 @@ const send = (res, status, data, type) => {
   res.writeHead(status, { 'Content-Type': type || 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.end(type ? data : JSON.stringify(data));
 };
-http.createServer(async (req, res) => {
+function startServer() { http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (url.pathname.startsWith('/api/')) {
@@ -754,6 +754,18 @@ http.createServer(async (req, res) => {
   process.exit(1);
 }).listen(PORT, HOST, () => {
   const link = `http://localhost:${PORT}`;
-  console.log(`MedLife Pharmacy is running at ${link}\nPress Ctrl+C to stop.`);
+  console.log(`MedLife Pharmacy is running at ${link}\nDatabase: ${dbOnline ? 'ONLINE (Turso) ' : 'LOCAL FILE '}${dbWhere}\nPress Ctrl+C to stop.`);
   if (!process.env.NO_OPEN) exec((process.platform === 'win32' ? 'start ""' : process.platform === 'darwin' ? 'open' : 'xdg-open') + ' ' + link, () => {});
 });
+}
+
+(async () => {
+  try {
+    await initDb();
+    if (process.argv[2] === 'setpw') return await setPassword();
+    startServer();
+  } catch (e) {
+    console.log('Could not start: ' + (e && e.message || e));
+    process.exit(1);
+  }
+})();
