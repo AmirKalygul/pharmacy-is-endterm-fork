@@ -82,6 +82,74 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
 .toast.on{opacity:1}
 .hide{display:none!important}
 @media(max-width:800px){.hero>div,.shop,.two,.how{grid-template-columns:1fr}.cart{position:static}nav{margin-left:0;width:100%}}
+/* ---- mobile ---- */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+a,button,input,select,summary{touch-action:manipulation}
+dialog{max-height:calc(100dvh - 24px);overflow:auto}
+.two>*,.shop>*,.hero>div>*{min-width:0}
+.chartwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tabs{scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
+.tw td{vertical-align:middle}
+@media(pointer:coarse){
+  .btn{min-height:44px}.btn.sm{min-height:40px;padding:8px 14px}
+  .chip{padding:10px 16px}.tabs button{padding:13px 16px}
+  .cart-qty button{min-width:40px;min-height:40px}
+  nav a{padding:11px 16px}
+}
+@media(max-width:640px){
+  /* layout */
+  main{padding:0 16px 32px}
+  .hero{margin:0 -16px;padding:28px 16px 32px;border-radius:0 0 22px 22px}
+  .hero>div{gap:20px}
+  .hero p{margin-bottom:18px}
+  .search{max-width:none}
+  h2{font-size:1.3rem;margin:28px 0 12px}
+  .panel{padding:14px}
+  .login{margin:24px auto;padding:20px}
+  footer{padding:16px}
+  /* header + bottom tab bar */
+  .bar{padding:10px 16px}
+  header nav{position:fixed;left:0;right:0;bottom:0;z-index:30;width:auto;margin:0;gap:4px;justify-content:space-around;background:#fff;border-top:1px solid var(--line);padding:6px 10px calc(6px + env(safe-area-inset-bottom,0px))}
+  header nav a{flex:1;text-align:center;padding:11px 4px;font-size:.9rem;white-space:nowrap}
+  body{padding-bottom:calc(68px + env(safe-area-inset-bottom,0px))}
+  .toast{bottom:calc(84px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 32px);text-align:center}
+  /* shop */
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .card{padding:12px;gap:5px}
+  .card h3{font-size:.95rem}
+  .card .btn{width:100%}
+  .chips{flex-wrap:nowrap;overflow-x:auto;margin:0 -16px 18px;padding:0 16px 4px;scrollbar-width:none}
+  .chips::-webkit-scrollbar{display:none}
+  .chip{white-space:nowrap;flex:none}
+  .how{gap:10px}
+  /* cart */
+  .cart-summary{max-width:none}
+  /* staff */
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .stat{padding:14px}.stat b{font-size:1.35rem;overflow-wrap:anywhere}
+  .stats .stat:last-child:nth-child(odd){grid-column:1/-1}
+  .kpis{grid-template-columns:1fr}
+  .tool input{max-width:none;flex:1 1 100%}
+  .crm-actions select{max-width:none;flex:1}
+  .chartwrap .chart{min-width:560px}
+  /* tables with 4+ columns turn into one card per row */
+  .tw{overflow:visible}
+  table.stack,table.stack tbody{display:block}
+  table.stack tr{display:block;border:1px solid var(--line);border-radius:12px;padding:8px 14px;margin:0 0 10px;background:#fff}
+  table.stack tr.hdr{display:none}
+  table.stack td{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:7px 0;border:0;text-align:right}
+  table.stack td::before{content:attr(data-label);flex:none;font-size:.78rem;font-weight:700;color:var(--mut);text-align:left}
+  table.stack td:not([data-label])::before,table.stack td[data-label=""]::before{display:none}
+  table.stack td:first-child{display:block;text-align:left;padding:6px 0 10px;margin-bottom:4px;border-bottom:1px solid var(--line);font-size:1rem}
+  table.stack td:first-child::before{display:none}
+  table.stack td[colspan]{display:block;text-align:left}
+  table.stack td.empty{display:none}
+  table.stack td .v{display:flex;flex-wrap:wrap;gap:6px 8px;justify-content:flex-end;align-items:center;min-width:0}
+  table.stack td[data-label=""] .v{flex:1}
+  table.stack td .v .btn{flex:1 1 auto}
+  /* small tables stay tables, but numbers never break across lines */
+  table:not(.stack) td:not(:first-child){white-space:nowrap}
+}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -160,7 +228,7 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
 <div class="toast" id="toast" role="status"></div>
 
 <script>
-const $=s=>document.querySelector(s),fmt=n=>Number(n).toLocaleString('en-US').replace(/,/g,' ')+' ₸';
+const $=s=>document.querySelector(s),fmt=n=>Number(n).toLocaleString('en-US').replace(/,/g,'\u00a0')+'\u00a0₸';
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const CATS=['Pain relief','Cold & flu','Vitamins','Digestive','Medical equipment','Prescription'];
 const ICON={'Pain relief':'💊','Cold & flu':'🤧','Vitamins':'🍊','Digestive':'🫧','Medical equipment':'🩺','Prescription':'📋'};
@@ -341,6 +409,7 @@ function renderStaff(){
   const T=user.role==='Manager'?['Dashboard','Inventory','New sale','Reports']:['Dashboard','Inventory','New sale'];
   $('#hello').textContent=`Hello, ${user.name} (${user.role})`;
   $('#tabs').innerHTML=T.map(t=>`<button class="${t===tab?'on':''}" onclick="tab='${t}';renderStaff()">${t}</button>`).join('');
+  {const tb=$('#tabs'),a=tb.querySelector('.on');if(a)tb.scrollLeft=a.offsetLeft-(tb.clientWidth-a.offsetWidth)/2}
   $('#tab').innerHTML=({Dashboard,Inventory,'New sale':Sale,Reports})[tab]();
 }
 const low=()=>meds.filter(m=>m.qty<=m.min),soon=()=>meds.filter(m=>days(m.exp)<=90).sort((a,b)=>days(a.exp)-days(b.exp));
@@ -393,6 +462,34 @@ function Reports(){
   route();renderShop();await loadMeds();
   if(token){try{const r=await api('me');await startSession(r.user,false)}catch(e){}}
   setInterval(loadMeds,10000);
+})();
+
+/* mobile: label table cells so CSS can stack wide tables into cards on phones */
+(function(){
+  function prep(t){
+    if(t.dataset.s)return;t.dataset.s='1';
+    const rows=[...t.rows],head=rows.find(r=>r.querySelector('th'));
+    if(!head)return;
+    const heads=[...head.cells].map(c=>c.textContent.trim());
+    if(heads.length<4)return;
+    t.classList.add('stack');head.classList.add('hdr');
+    rows.forEach(r=>{
+      if(r===head)return;
+      [...r.cells].forEach((td,i)=>{
+        if(td.hasAttribute('colspan'))return;
+        td.setAttribute('data-label',heads[i]||'');
+        if(i===0)return;
+        if(!td.textContent.trim()&&!td.querySelector('button,input,select'))td.classList.add('empty');
+        const v=document.createElement('span');v.className='v';
+        while(td.firstChild)v.appendChild(td.firstChild);
+        td.appendChild(v);
+      });
+    });
+  }
+  const run=()=>{document.querySelectorAll('table:not([data-s])').forEach(prep);
+    document.querySelectorAll('.chartwrap:not([data-e])').forEach(w=>{w.dataset.e='1';w.scrollLeft=w.scrollWidth})};
+  new MutationObserver(run).observe(document.body,{childList:true,subtree:true});
+  run();
 })();
 </script>
 </body>

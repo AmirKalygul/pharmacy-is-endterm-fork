@@ -112,6 +112,74 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
 .crm-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .crm-actions select{max-width:190px}
 @media(max-width:800px){.hero>div,.shop,.two,.how{grid-template-columns:1fr}.cart{position:static}nav{margin-left:0;width:100%}}
+/* ---- mobile ---- */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+a,button,input,select,summary{touch-action:manipulation}
+dialog{max-height:calc(100dvh - 24px);overflow:auto}
+.two>*,.shop>*,.hero>div>*{min-width:0}
+.chartwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tabs{scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
+.tw td{vertical-align:middle}
+@media(pointer:coarse){
+  .btn{min-height:44px}.btn.sm{min-height:40px;padding:8px 14px}
+  .chip{padding:10px 16px}.tabs button{padding:13px 16px}
+  .cart-qty button{min-width:40px;min-height:40px}
+  nav a{padding:11px 16px}
+}
+@media(max-width:640px){
+  /* layout */
+  main{padding:0 16px 32px}
+  .hero{margin:0 -16px;padding:28px 16px 32px;border-radius:0 0 22px 22px}
+  .hero>div{gap:20px}
+  .hero p{margin-bottom:18px}
+  .search{max-width:none}
+  h2{font-size:1.3rem;margin:28px 0 12px}
+  .panel{padding:14px}
+  .login{margin:24px auto;padding:20px}
+  footer{padding:16px}
+  /* header + bottom tab bar */
+  .bar{padding:10px 16px}
+  header nav{position:fixed;left:0;right:0;bottom:0;z-index:30;width:auto;margin:0;gap:4px;justify-content:space-around;background:#fff;border-top:1px solid var(--line);padding:6px 10px calc(6px + env(safe-area-inset-bottom,0px))}
+  header nav a{flex:1;text-align:center;padding:11px 4px;font-size:.9rem;white-space:nowrap}
+  body{padding-bottom:calc(68px + env(safe-area-inset-bottom,0px))}
+  .toast{bottom:calc(84px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 32px);text-align:center}
+  /* shop */
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .card{padding:12px;gap:5px}
+  .card h3{font-size:.95rem}
+  .card .btn{width:100%}
+  .chips{flex-wrap:nowrap;overflow-x:auto;margin:0 -16px 18px;padding:0 16px 4px;scrollbar-width:none}
+  .chips::-webkit-scrollbar{display:none}
+  .chip{white-space:nowrap;flex:none}
+  .how{gap:10px}
+  /* cart */
+  .cart-summary{max-width:none}
+  /* staff */
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .stat{padding:14px}.stat b{font-size:1.35rem;overflow-wrap:anywhere}
+  .stats .stat:last-child:nth-child(odd){grid-column:1/-1}
+  .kpis{grid-template-columns:1fr}
+  .tool input{max-width:none;flex:1 1 100%}
+  .crm-actions select{max-width:none;flex:1}
+  .chartwrap .chart{min-width:560px}
+  /* tables with 4+ columns turn into one card per row */
+  .tw{overflow:visible}
+  table.stack,table.stack tbody{display:block}
+  table.stack tr{display:block;border:1px solid var(--line);border-radius:12px;padding:8px 14px;margin:0 0 10px;background:#fff}
+  table.stack tr.hdr{display:none}
+  table.stack td{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:7px 0;border:0;text-align:right}
+  table.stack td::before{content:attr(data-label);flex:none;font-size:.78rem;font-weight:700;color:var(--mut);text-align:left}
+  table.stack td:not([data-label])::before,table.stack td[data-label=""]::before{display:none}
+  table.stack td:first-child{display:block;text-align:left;padding:6px 0 10px;margin-bottom:4px;border-bottom:1px solid var(--line);font-size:1rem}
+  table.stack td:first-child::before{display:none}
+  table.stack td[colspan]{display:block;text-align:left}
+  table.stack td.empty{display:none}
+  table.stack td .v{display:flex;flex-wrap:wrap;gap:6px 8px;justify-content:flex-end;align-items:center;min-width:0}
+  table.stack td[data-label=""] .v{flex:1}
+  table.stack td .v .btn{flex:1 1 auto}
+  /* small tables stay tables, but numbers never break across lines */
+  table:not(.stack) td:not(:first-child){white-space:nowrap}
+}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -212,7 +280,7 @@ dialog::backdrop{background:rgba(11,42,99,.45)}
 <div class="toast" id="toast" role="status"></div>
 
 <script>
-const $=s=>document.querySelector(s),fmt=n=>Number(n).toLocaleString('en-US').replace(/,/g,' ')+' ₸';
+const $=s=>document.querySelector(s),fmt=n=>Number(n).toLocaleString('en-US').replace(/,/g,'\u00a0')+'\u00a0₸';
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const CATS=['Pain relief','Cold & flu','Vitamins','Digestive','Medical equipment','Prescription'];
 const ICON={'Pain relief':'💊','Cold & flu':'🤧','Vitamins':'🍊','Digestive':'🫧','Medical equipment':'🩺','Prescription':'📋'};
@@ -668,6 +736,7 @@ function renderStaff(){
   const T=user.role==='Manager'?['Dashboard','AI Forecast','Inventory','New sale','Reports','CRM']:['Dashboard','AI Forecast','Inventory','New sale'];
   $('#hello').textContent=`Hello, ${user.name} (${user.role})`;
   $('#tabs').innerHTML=T.map(t=>`<button class="${t===tab?'on':''}" onclick="tab='${t}';renderStaff()">${t}</button>`).join('');
+  {const tb=$('#tabs'),a=tb.querySelector('.on');if(a)tb.scrollLeft=a.offsetLeft-(tb.clientWidth-a.offsetWidth)/2}
   $('#tab').innerHTML=({Dashboard,'AI Forecast':Forecast,Inventory,'New sale':Sale,Reports,CRM})[tab]();
   if(tab==='CRM')loadCRM();
   if(tab==='Dashboard'&&user.role==='Manager')loadDash();
@@ -697,7 +766,7 @@ function barsSvg(vals,labels,opt={}){
   const bars=vals.map((v,i)=>{const h=(H-B-T)*v/mx,x=L+i*bw+bw*.12,y=H-B-h,f=i>=n-fut;
     return`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw*.76).toFixed(1)}" height="${Math.max(h,v?2:0).toFixed(1)}" rx="3" fill="${f?'#9db9ee':'#1257d6'}"><title>${esc(labels[i])}: ${esc(opt.fmt?opt.fmt(v):v)}</title></rect>`}).join('');
   const every=Math.ceil(n/8),ticks=labels.map((l,i)=>i%every===0||(i===n-1&&(n-1)%every>=every/2)?`<text x="${(L+i*bw+bw/2).toFixed(1)}" y="${H-6}" text-anchor="middle">${esc(l)}</text>`:'').join('');
-  return`<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opt.label||'Chart')}"><line x1="${L}" x2="${W-L}" y1="${H-B}" y2="${H-B}" stroke="#d6e2f7" stroke-width="2"/>${bars}${ticks}</svg>`}
+  return`<div class="chartwrap"><svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opt.label||'Chart')}"><line x1="${L}" x2="${W-L}" y1="${H-B}" y2="${H-B}" stroke="#d6e2f7" stroke-width="2"/>${bars}${ticks}</svg></div>`}
 function Dashboard(){
   if(user.role!=='Manager')return OpsDashboard();
   if(!dash)return'<p class="muted" style="margin-top:20px">Loading the dashboard…</p>';
@@ -715,7 +784,7 @@ function Dashboard(){
   </div>
   <div class="two">
     <div class="panel"><h3>Revenue per day, last 30 days</h3>${barsSvg(d.daily.map(x=>x.total),d.daily.map(x=>x.date.slice(5)),{fmt:fmt,label:'Revenue per day'})}
-      <p class="muted">Every sale in the shop and every online order is counted. Hover a bar to see the value.</p></div>
+      <p class="muted">Every sale in the shop and every online order is counted. Hover or tap a bar to see the value; swipe the chart sideways on a phone.</p></div>
     <div class="panel"><h3>Top 5 products by revenue (30 days)</h3>
       <div class="tw"><table><tr><th>Product</th><th>Units</th><th>Revenue</th></tr>${d.top.map(t=>`<tr><td>${esc(t.name)}</td><td>${t.units}</td><td>${fmt(t.revenue)}</td></tr>`).join('')||'<tr><td colspan="3" class="muted">No sales yet.</td></tr>'}</table></div>
       <p class="muted">Use it to decide what to keep in stock first and what to promote.</p></div>
@@ -798,6 +867,34 @@ function Reports(){
   }
   setInterval(loadMeds,10000);
   setInterval(()=>{if(!user)return;if(tab==='Dashboard'&&user.role==='Manager')loadDash();else if(tab==='AI Forecast')loadForecast()},10000);
+})();
+
+/* mobile: label table cells so CSS can stack wide tables into cards on phones */
+(function(){
+  function prep(t){
+    if(t.dataset.s)return;t.dataset.s='1';
+    const rows=[...t.rows],head=rows.find(r=>r.querySelector('th'));
+    if(!head)return;
+    const heads=[...head.cells].map(c=>c.textContent.trim());
+    if(heads.length<4)return;
+    t.classList.add('stack');head.classList.add('hdr');
+    rows.forEach(r=>{
+      if(r===head)return;
+      [...r.cells].forEach((td,i)=>{
+        if(td.hasAttribute('colspan'))return;
+        td.setAttribute('data-label',heads[i]||'');
+        if(i===0)return;
+        if(!td.textContent.trim()&&!td.querySelector('button,input,select'))td.classList.add('empty');
+        const v=document.createElement('span');v.className='v';
+        while(td.firstChild)v.appendChild(td.firstChild);
+        td.appendChild(v);
+      });
+    });
+  }
+  const run=()=>{document.querySelectorAll('table:not([data-s])').forEach(prep);
+    document.querySelectorAll('.chartwrap:not([data-e])').forEach(w=>{w.dataset.e='1';w.scrollLeft=w.scrollWidth})};
+  new MutationObserver(run).observe(document.body,{childList:true,subtree:true});
+  run();
 })();
 </script>
 </body>
